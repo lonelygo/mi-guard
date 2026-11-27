@@ -3,9 +3,11 @@
 package flight
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"log/slog"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -20,20 +22,20 @@ type controlledSource struct {
 	replies chan []mihomo.TrafficConnection
 }
 
-func (s controlledSource) ActiveTraffic(ctx context.Context) ([]mihomo.TrafficConnection, error) {
+func (s controlledSource) ActiveTraffic(ctx context.Context) (mihomo.TrafficSnapshot, error) {
 	select {
 	case s.polls <- struct{}{}:
 	case <-ctx.Done():
-		return nil, ctx.Err()
+		return mihomo.TrafficSnapshot{}, ctx.Err()
 	}
 	select {
 	case reply := <-s.replies:
 		if reply == nil {
-			return nil, errors.New("offline")
+			return mihomo.TrafficSnapshot{}, errors.New("offline")
 		}
-		return reply, nil
+		return mihomo.TrafficSnapshot{Connections: reply}, nil
 	case <-ctx.Done():
-		return nil, ctx.Err()
+		return mihomo.TrafficSnapshot{}, ctx.Err()
 	}
 }
 
@@ -41,7 +43,8 @@ func TestCollectorToOfflineMap(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	src := controlledSource{make(chan struct{}), make(chan []mihomo.TrafficConnection)}
 	m := New(config.Config{}, src)
-	store := history.New(filepath.Join(t.TempDir(), "old.json"), 50, 1)
+	dir := t.TempDir()
+	store := history.New(filepath.Join(dir, "old.json"), 50, 1)
 	ticks := make(chan time.Time)
 	done := make(chan struct{})
 	go func() { defer close(done); m.collect(ctx, store, slog.Default(), ticks) }()
@@ -62,7 +65,9 @@ func TestCollectorToOfflineMap(t *testing.T) {
 		}
 	}
 	active := func(n int64) []mihomo.TrafficConnection {
-		return []mihomo.TrafficConnection{{ID: "A", Start: start, Chains: []string{"node"}, Download: n}}
+		c := mihomo.TrafficConnection{ID: "live-only-id", Start: start, Chains: []string{"node"}, Download: n}
+		c.Metadata.Host, c.Metadata.Process = "live-only.example", "live-only-process"
+		return []mihomo.TrafficConnection{c}
 	}
 	step(active(1000))
 	step(active(1042))
@@ -74,5 +79,15 @@ func TestCollectorToOfflineMap(t *testing.T) {
 	rows, err := routeHistory(context.Background(), store, time.Now().Add(time.Second))
 	if err != nil || len(rows) != 1 || rows[0].DownloadBytes != 42 || rows[0].Connections != 0 {
 		t.Fatalf("persisted chart after a gap and close: %+v, %v", rows, err)
+	}
+	files, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, file := range files {
+		content, err := os.ReadFile(filepath.Join(dir, file.Name()))
+		if err != nil || bytes.Contains(content, []byte("live-only")) {
+			t.Fatalf("unexpected connection detail or unreadable file %s: %v", file.Name(), err)
+		}
 	}
 }

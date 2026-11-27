@@ -15,13 +15,13 @@ private enum FlightPanelTests {
         let lines = try! decoder.append(Data("}\n\n{\"online\":false}\r\npartial".utf8))
         precondition(lines.map { String(decoding: $0, as: UTF8.self) } == ["{\"online\":true}", "{\"online\":false}"])
         precondition(try! decoder.finish().map { String(decoding: $0, as: UTF8.self) } == ["partial"])
-        var oversized = FlightStreamDecoder()
+        var oversized = FlightStreamDecoder(maximumLineBytes: 4 * 1024 * 1024)
         do {
             _ = try oversized.append(Data(repeating: 65, count: 4 * 1024 * 1024 + 1))
             preconditionFailure("oversized line was accepted")
         } catch FlightStreamError.lineTooLong {}
         catch { preconditionFailure("unexpected decoder error: \(error)") }
-        var framedOversized = FlightStreamDecoder()
+        var framedOversized = FlightStreamDecoder(maximumLineBytes: 4 * 1024 * 1024)
         var frame = Data(repeating: 65, count: 4 * 1024 * 1024 + 1); frame.append(0x0A)
         do {
             _ = try framedOversized.append(frame)
@@ -31,9 +31,9 @@ private enum FlightPanelTests {
     }
 
     private static func testCommand() {
-        precondition(FlightCommand.arguments(configURL: nil) == ["flights", "--watch"])
+        precondition(FlightCommand.arguments(configURL: nil) == ["flights", "--watch", "--connections"])
         let url = URL(fileURLWithPath: "/tmp/guard config.yaml")
-        precondition(FlightCommand.arguments(configURL: url) == ["flights", "--watch", "-c", "/tmp/guard config.yaml"])
+        precondition(FlightCommand.arguments(configURL: url) == ["flights", "--watch", "--connections", "-c", "/tmp/guard config.yaml"])
     }
 
     @MainActor private static func testController() {
@@ -51,8 +51,15 @@ private enum FlightPanelTests {
         precondition(controller.data?.online == false && controller.data?.liveError == "offline")
         precondition(!controller.connecting && controller.streamProblem == nil)
 
+        let sensitive = #"{"online":true,"live":[{"id":"r","chain":"DIRECT"}],"activity":{"since":"2026-11-24T12:00:00Z","intervalSeconds":1,"coreMeter":true,"total":{"active":1,"observed":{"up":1,"down":2},"recent":{"up":1,"down":2}},"links":[],"connections":[{"id":"c","routeID":"r","destination":"private.example","bytes":{"up":1,"down":2},"recent":{"up":1,"down":2}}]}}"#
+        launcher.send(sensitive)
+        drainMainQueue()
+        precondition(controller.data?.activity?.connections.first?.destination == "private.example")
         controller.setForeground(false)
         precondition(launcher.processes.last?.stops == 1)
+        launcher.send(sensitive)
+        drainMainQueue()
+        precondition(controller.data?.activity == nil && controller.data?.live.isEmpty == true)
         controller.setForeground(true)
         precondition(launcher.launches == 2)
         launcher.finish(0)

@@ -4,7 +4,14 @@ import SwiftUI
 @main
 private enum FlightMapRenderTest {
     @MainActor static func main() throws {
-        let arguments = Array(CommandLine.arguments.dropFirst())
+        var arguments = Array(CommandLine.arguments.dropFirst())
+        var preview = Data(previewDocument.utf8)
+        if let index = arguments.firstIndex(of: "--snapshot") {
+            guard arguments.indices.contains(index + 1), !arguments[index + 1].hasPrefix("--") else { throw RenderError.failed }
+            let path = arguments[index + 1]
+            preview = path == "-" ? FileHandle.standardInput.readDataToEndOfFile() : try Data(contentsOf: URL(fileURLWithPath: path))
+            arguments.removeSubrange(index...index + 1)
+        }
         let output = arguments.first { !$0.hasPrefix("--") } ?? "/tmp/mi-guard-flight-map.png"
         let light = arguments.contains("--light")
         let compact = arguments.contains("--compact")
@@ -12,20 +19,8 @@ private enum FlightMapRenderTest {
         let error = arguments.contains("--error")
         let contentSize = compact ? CGSize(width: 680, height: 430) : CGSize(width: 1080, height: 680)
         let surfaceSize = CGSize(width: contentSize.width + 40, height: contentSize.height + 40)
-        let cn = place("CN", "中国", 32.5, 106.34)
-        let hk = place("HK", "香港", 22.45, 114.1)
-        let sg = place("SG", "新加坡", 1.37, 103.82)
-        let us = place("US", "美国", 39.54, -97.48)
-        let jp = place("JP", "日本", 36.14, 138.44)
-        let data = FlightMapData(origins: [cn, hk, sg], preferredOriginID: "CN", live: [
-            FlightRoute(id: "warp", chain: "US-WARP", entry: hk, exit: us, target: jp,
-                        uploadBytes: 14_500_000, downloadBytes: 320_000_000, activeConnections: 18),
-            FlightRoute(id: "sg", chain: "SG-WARP", entry: sg, exit: sg,
-                        uploadBytes: 2_500_000, downloadBytes: 64_000_000, activeConnections: 5),
-            FlightRoute(id: "direct", chain: "DIRECT", target: hk,
-                        uploadBytes: 120_000, downloadBytes: 8_000_000, activeConnections: 2),
-            FlightRoute(id: "unknown", chain: "未知地区线路", downloadBytes: 4_000_000, activeConnections: 1)
-        ])
+        let data = try FlightMapData.decodeLine(preview)
+        var pickedRoute: String?
         let content: AnyView
         if panel {
             let launcher = FlightMapPreviewLauncher()
@@ -33,23 +28,38 @@ private enum FlightMapRenderTest {
                                                    configURL: nil, launcher: launcher)
             controller.setForeground(true)
             controller.setVisible(true)
-            launcher.send(previewDocument)
+            launcher.send(String(decoding: preview, as: UTF8.self))
             RunLoop.main.run(until: Date().addingTimeInterval(0.02))
             if error {
                 launcher.finish(1)
                 RunLoop.main.run(until: Date().addingTimeInterval(0.02))
             }
-            precondition(controller.data?.geoNotice != nil)
+            precondition(controller.data != nil)
             content = AnyView(FlightPanel(controller: controller, configURL: nil))
         } else {
-            content = AnyView(FlightMapView(data: data))
+            content = AnyView(FlightMapView(data: data, onSelectRoute: { pickedRoute = $0 }))
         }
         let root = content.frame(width: contentSize.width, height: contentSize.height).padding(20)
             .background(Color(nsColor: .windowBackgroundColor)).preferredColorScheme(light ? .light : .dark)
         let view = NSHostingView(rootView: root)
         view.appearance = NSAppearance(named: light ? .aqua : .darkAqua)
         view.frame = CGRect(origin: .zero, size: surfaceSize)
+        let window = NSWindow(contentRect: view.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        window.contentView = view
         view.layoutSubtreeIfNeeded()
+        if arguments.contains("--connections") {
+            // Exercise the trailing connection-count button in this fixed-size render.
+            window.setFrameOrigin(NSPoint(x: -2400, y: -1800))
+            window.orderBack(nil)
+            RunLoop.main.run(until: Date().addingTimeInterval(0.12))
+            let point = NSPoint(x: surfaceSize.width - 66, y: surfaceSize.height - 78)
+            try click(point, in: window)
+            RunLoop.main.run(until: Date().addingTimeInterval(0.12))
+            view.layoutSubtreeIfNeeded()
+            guard descendants(view).contains(where: { $0 is NSTextField || $0 is NSTextView }) else {
+                throw RenderError.controlMissing(["实时连接搜索框"])
+            }
+        }
         guard let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) else {
             throw RenderError.failed
         }
@@ -59,16 +69,56 @@ private enum FlightMapRenderTest {
             throw RenderError.failed
         }
         try image.write(to: URL(fileURLWithPath: output), options: .atomic)
+        if arguments.contains("--connections"), !panel,
+           let first = data.activity?.connections(on: data.live).first {
+            try click(NSPoint(x: surfaceSize.width - 95, y: surfaceSize.height - 235), in: window)
+            RunLoop.main.run(until: Date().addingTimeInterval(0.12))
+            guard pickedRoute == first.routeID else { throw RenderError.controlMissing(["选择连接对应的线路"]) }
+        }
         print("Flight map render passed: \(output)")
     }
 
-    private static let previewDocument = #"{"generatedAt":"2026-11-26T02:13:49Z","online":true,"geoNotice":"当前使用内核报告和手动配置的地区。可指定本机 Country.mmdb 补全 IP 所在地区。","origins":[{"id":"CN","name":"中国","countryCode":"CN","latitude":32.5,"longitude":106.34},{"id":"HK","name":"香港","countryCode":"HK","latitude":22.45,"longitude":114.1}],"preferredOriginID":"CN","live":[{"id":"warp","chain":"US-WARP","entry":{"id":"HK","name":"香港","countryCode":"HK","latitude":22.45,"longitude":114.1},"exit":{"id":"US","name":"美国","countryCode":"US","latitude":39.54,"longitude":-97.48},"target":{"id":"JP","name":"日本","countryCode":"JP","latitude":36.14,"longitude":138.44},"uploadBytes":14500000,"downloadBytes":320000000,"activeConnections":18}],"buckets":[]}"#
-
-    private static func place(_ id: String, _ name: String, _ latitude: Double, _ longitude: Double) -> FlightPlace {
-        FlightPlace(id: id, name: name, countryCode: id, latitude: latitude, longitude: longitude)
+    private static func descendants(_ view: NSView) -> [NSView] {
+        view.subviews.flatMap { [$0] + descendants($0) }
     }
 
-    private enum RenderError: Error { case failed }
+    private static func click(_ point: NSPoint, in window: NSWindow) throws {
+        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+            guard let event = NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
+                                                 timestamp: ProcessInfo.processInfo.systemUptime,
+                                                 windowNumber: window.windowNumber, context: nil,
+                                                 eventNumber: 0, clickCount: 1, pressure: 1) else { throw RenderError.failed }
+            window.sendEvent(event)
+        }
+    }
+
+    private static let previewDocument = #"""
+    {
+        "generatedAt":"2026-11-27T06:00:00Z","online":true,"preferredOriginID":"CN","geoNotice":"使用示例地区。",
+        "live":[
+            {"id":"web","chain":"普通策略 → 东京","hops":["普通策略","东京"],"entry":{"id":"JP","name":"JP"},"target":{"id":"US","name":"US"},"downloadBytes":20000000,"activeConnections":1,"recent":{"up":2000,"down":1400000}},
+            {"id":"warp","chain":"US-WARP","hops":["US-WARP"],"entry":{"id":"HK","name":"HK"},"exit":{"id":"US","name":"US"},"target":{"id":"DE","name":"DE"},"downloadBytes":10000000,"activeConnections":1,"recent":{"up":4000,"down":800000}},
+            {"id":"direct","chain":"DIRECT","hops":["DIRECT"],"target":{"id":"SG","name":"SG"},"downloadBytes":40000,"activeConnections":1,"recent":{"up":0,"down":0}}
+        ],
+        "activity":{
+            "since":"2026-11-27T05:55:00Z","intervalSeconds":1,"coreMeter":true,
+            "total":{"active":3,"observed":{"up":140000,"down":30040000},"recent":{"up":6000,"down":2200000}},
+            "links":[
+                {"name":"US-WARP","managed":true,"active":1,"observed":{"up":40000,"down":10000000},"recent":{"up":4000,"down":800000}},
+                {"name":"DIRECT","active":1,"observed":{"up":0,"down":40000},"recent":{"up":0,"down":0}},
+                {"name":"普通策略","active":1,"observed":{"up":100000,"down":20000000},"recent":{"up":2000,"down":1400000}},
+                {"name":"东京","active":1,"observed":{"up":100000,"down":20000000},"recent":{"up":2000,"down":1400000}}
+            ],
+            "connections":[
+                {"id":"1","routeID":"web","destination":"docs.example:443","network":"TCP","process":"Safari","rule":"RuleSet","bytes":{"up":100000,"down":20000000},"recent":{"up":2000,"down":1400000}},
+                {"id":"2","routeID":"warp","destination":"video.example:443","network":"UDP","bytes":{"up":40000,"down":10000000},"recent":{"up":4000,"down":800000}},
+                {"id":"3","routeID":"direct","destination":"mirror.example:443","network":"TCP","bytes":{"up":0,"down":40000},"recent":{"up":0,"down":0}}
+            ]
+        }
+    }
+    """#
+
+    private enum RenderError: Error { case failed, controlMissing([String]) }
 }
 
 private final class FlightMapPreviewProcess: FlightPanelProcess {

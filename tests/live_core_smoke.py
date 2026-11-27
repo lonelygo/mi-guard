@@ -478,6 +478,8 @@ def write_core_config(
     stale_listener_port: int,
     selector_listener_port: int,
     chain_listener_port: int,
+    ordinary_listener_port: int,
+    direct_listener_port: int,
     secret: str,
     proxies: dict[str, int],
 ) -> None:
@@ -570,6 +572,8 @@ proxy-groups:
   - {{name: mi-guard-bench, type: select, use: [synthetic]}}
   - {{name: stale-live-bench, type: select, use: [synthetic]}}
 listeners:
+  - {{name: ordinary-flight, type: mixed, listen: 127.0.0.1, port: {ordinary_listener_port}, proxy: '🌐 普通选线'}}
+  - {{name: direct-flight, type: mixed, listen: 127.0.0.1, port: {direct_listener_port}, proxy: DIRECT}}
   - name: mi-guard-bench-listener
     type: mixed
     listen: 127.0.0.1
@@ -679,6 +683,66 @@ def assert_names(output: str, *names: str) -> None:
     missing = [name for name in names if name not in output]
     if missing:
         raise AssertionError(f"command output missing {missing}:\n{output}")
+
+
+def check_live_flights(guard: Path, config: Path, origin: int, listeners: dict[str, int]) -> None:
+    with contextlib.ExitStack() as stack:
+        tunnels = []
+        for port in listeners.values():
+            tunnel = http.client.HTTPConnection("127.0.0.1", port, timeout=4)
+            stack.callback(tunnel.close)
+            tunnel.set_tunnel("127.0.0.1", origin)
+            tunnel.request("GET", "/204")
+            reply = tunnel.getresponse()
+            if reply.status != 204:
+                raise AssertionError(f"fixture tunnel returned {reply.status}")
+            reply.read()
+            tunnels.append(tunnel)
+        reader = subprocess.Popen(
+            [str(guard), "flights", "--connections", "--watch", "-c", str(config)],
+            stdout=subprocess.PIPE, env=guard_environment(), text=True,
+        )
+        try:
+            def frame() -> dict[str, Any]:
+                assert reader.stdout is not None
+                if not select.select([reader.stdout], [], [], 8)[0]:
+                    raise AssertionError("no live flight frame")
+                return json.loads(reader.stdout.readline())
+
+            first = frame()
+            active = first["activity"]
+            routes = {row["id"]: row.get("hops", []) for row in first["live"]}
+            seen = {hop for item in active["connections"] if item["destination"].endswith(f":{origin}")
+                    for hop in routes[item["routeID"]]}
+            if not set(listeners).issubset(seen) or active["intervalSeconds"] != 0 or not active["coreMeter"]:
+                raise AssertionError(f"missing live routes or first-sample baseline: {seen}, {active}")
+            for tunnel in tunnels:
+                # The fixture's /204 keeps the tunnel open. Its response headers
+                # add measurable bytes before the next controller snapshot.
+                tunnel.request("GET", "/204")
+                reply = tunnel.getresponse()
+                if reply.status != 204:
+                    raise AssertionError(f"live sample transfer returned {reply.status}")
+                reply.read()
+            second = frame()["activity"]
+            usage = {link["name"]: link for link in second["links"]}
+            for name in listeners:
+                if usage[name]["observed"]["down"] <= 0:
+                    raise AssertionError(f"no observed traffic for {name}: {usage[name]}")
+            for tunnel in tunnels:
+                tunnel.close()
+            for _ in range(5):
+                closed = frame()["activity"]
+                remaining = {link["name"]: link for link in closed["links"]}
+                if all(remaining[name]["active"] == 0 for name in listeners):
+                    break
+            else:
+                raise AssertionError("closed fixture connections remained live")
+            if not all(remaining[n]["observed"]["down"] >= usage[n]["observed"]["down"] for n in listeners):
+                raise AssertionError("closing connections lost the session's observed traffic")
+        finally:
+            reader.terminate()
+            reader.communicate(timeout=5)
 
 
 def assert_downloads(before: dict[str, int], streams: int, per_stream: int) -> None:
@@ -902,6 +966,8 @@ def exercise(core: Path, guard: Path) -> None:
             stale_listener_port = free_port()
             selector_listener_port = free_port()
             chain_listener_port = free_port()
+            ordinary_listener_port = free_port()
+            direct_listener_port = free_port()
             dead_port = free_port()
             hk_dead_port = free_port()
             secret = "isolated-smoke-secret"
@@ -916,6 +982,8 @@ def exercise(core: Path, guard: Path) -> None:
                 stale_listener_port,
                 selector_listener_port,
                 chain_listener_port,
+                ordinary_listener_port,
+                direct_listener_port,
                 secret,
                 {
                     **{name: server.server_address[1] for name, server in proxy_servers.items()},
@@ -1174,6 +1242,9 @@ def exercise(core: Path, guard: Path) -> None:
                         raise AssertionError("history did not reopen the exact manual selection")
                     if not json.loads(run_guard(guard, "flights", "-c", str(guard_config)))["online"]:
                         raise AssertionError("regional flight reader did not reach the isolated core")
+                    check_live_flights(guard, guard_config, origin.server_address[1], {
+                        "DIRECT": direct_listener_port, "🌐 普通选线": ordinary_listener_port, "HK/TW": selector_listener_port,
+                    })
 
                     source = run_guard(
                         guard,

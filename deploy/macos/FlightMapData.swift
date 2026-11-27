@@ -72,6 +72,55 @@ struct FlightPlace: Decodable, Hashable, Identifiable, Sendable {
     }
 }
 
+struct FlightVolume: Decodable, Hashable, Sendable {
+    let up: Int64
+    let down: Int64
+    var total: Int64 { FlightMapData.addBytes(up, down) }
+}
+
+struct FlightLinkUsage: Decodable, Hashable, Sendable {
+    let name: String?
+    let managed: Bool?
+    let active: Int
+    let recent: FlightVolume
+    let observed: FlightVolume
+}
+
+struct FlightConnection: Decodable, Hashable, Identifiable, Sendable {
+    let id: String
+    let routeID: String
+    let destination: String
+    let network: String?
+    let process: String?
+    let rule: String?
+    let inbound: String?
+    let bytes: FlightVolume
+    let recent: FlightVolume
+}
+
+struct FlightActivity: Decodable, Hashable, Sendable {
+    let since: Date
+    let intervalSeconds: Double
+    let coreMeter: Bool
+    let total: FlightLinkUsage
+    let links: [FlightLinkUsage]
+    let connections: [FlightConnection]
+
+    func usage(for hop: String?) -> FlightLinkUsage? {
+        guard let hop else { return total }
+        return links.first { $0.name == hop }
+    }
+
+    func connections(on routes: [FlightRoute]) -> [FlightConnection] {
+        let ids = Set(routes.map(\.id))
+        return connections.filter { ids.contains($0.routeID) }.sorted {
+            if $0.recent.total != $1.recent.total { return $0.recent.total > $1.recent.total }
+            if $0.bytes.total != $1.bytes.total { return $0.bytes.total > $1.bytes.total }
+            return $0.id < $1.id
+        }
+    }
+}
+
 struct FlightRoute: Decodable, Hashable, Identifiable, Sendable {
     let id: String
     let chain: String
@@ -82,10 +131,12 @@ struct FlightRoute: Decodable, Hashable, Identifiable, Sendable {
     let downloadBytes: Int64
     let activeConnections: Int
     let observedAt: Date?
+    let hops: [String]
+    let recent: FlightVolume?
 
     init(id: String, chain: String = "", entry: FlightPlace? = nil, exit: FlightPlace? = nil,
          target: FlightPlace? = nil, uploadBytes: Int64 = 0, downloadBytes: Int64 = 0,
-         activeConnections: Int = 0, observedAt: Date? = nil) {
+         activeConnections: Int = 0, observedAt: Date? = nil, hops: [String] = [], recent: FlightVolume? = nil) {
         self.id = id
         self.chain = chain
         self.entry = entry
@@ -95,10 +146,12 @@ struct FlightRoute: Decodable, Hashable, Identifiable, Sendable {
         self.downloadBytes = downloadBytes
         self.activeConnections = activeConnections
         self.observedAt = observedAt
+        self.hops = hops
+        self.recent = recent
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, chain, entry, exit, target, uploadBytes, downloadBytes, activeConnections, observedAt
+        case id, chain, entry, exit, target, uploadBytes, downloadBytes, activeConnections, observedAt, hops, recent
     }
 
     init(from decoder: Decoder) throws {
@@ -112,6 +165,8 @@ struct FlightRoute: Decodable, Hashable, Identifiable, Sendable {
         downloadBytes = try values.decodeIfPresent(Int64.self, forKey: .downloadBytes) ?? 0
         activeConnections = try values.decodeIfPresent(Int.self, forKey: .activeConnections) ?? 0
         observedAt = try values.decodeIfPresent(Date.self, forKey: .observedAt)
+        hops = try values.decodeIfPresent([String].self, forKey: .hops) ?? []
+        recent = try values.decodeIfPresent(FlightVolume.self, forKey: .recent)
     }
 
     var bytes: Int64 { FlightMapData.addBytes(uploadBytes, downloadBytes) }
@@ -170,10 +225,11 @@ struct FlightMapData: Decodable, Hashable, Sendable {
     let preferredOriginID: String?
     let live: [FlightRoute]
     let buckets: [FlightBucket]
+    let activity: FlightActivity?
 
     init(generatedAt: Date? = nil, online: Bool = true, liveError: String? = nil,
          historyError: String? = nil, geoNotice: String? = nil, origins: [FlightPlace] = [],
-         preferredOriginID: String? = nil, live: [FlightRoute] = [], buckets: [FlightBucket] = []) {
+         preferredOriginID: String? = nil, live: [FlightRoute] = [], buckets: [FlightBucket] = [], activity: FlightActivity? = nil) {
         self.generatedAt = generatedAt
         self.online = online
         self.liveError = liveError
@@ -183,10 +239,11 @@ struct FlightMapData: Decodable, Hashable, Sendable {
         self.preferredOriginID = preferredOriginID
         self.live = live
         self.buckets = buckets
+        self.activity = activity
     }
 
     private enum CodingKeys: String, CodingKey {
-        case generatedAt, online, liveError, historyError, geoNotice, origins, preferredOriginID, live, buckets
+        case generatedAt, online, liveError, historyError, geoNotice, origins, preferredOriginID, live, buckets, activity
     }
 
     init(from decoder: Decoder) throws {
@@ -200,11 +257,16 @@ struct FlightMapData: Decodable, Hashable, Sendable {
         preferredOriginID = try values.decodeIfPresent(String.self, forKey: .preferredOriginID)
         live = try values.decodeIfPresent([FlightRoute].self, forKey: .live) ?? []
         buckets = try values.decodeIfPresent([FlightBucket].self, forKey: .buckets) ?? []
+        activity = try values.decodeIfPresent(FlightActivity.self, forKey: .activity)
     }
 
-    func routes(for horizon: FlightHorizon, now: Date = Date(), calendar: Calendar = .autoupdatingCurrent) -> [FlightRoute] {
+    func routes(for horizon: FlightHorizon, now: Date = Date(), calendar: Calendar = .autoupdatingCurrent, hop: String? = nil) -> [FlightRoute] {
         guard let interval = horizon.interval(endingAt: now, calendar: calendar) else {
-            return live.sorted(by: Self.routeOrder)
+            let filtered = hop.map { name in live.filter { $0.hops.contains(name) } } ?? live
+            return filtered.sorted {
+                let left = $0.recent?.total ?? 0, right = $1.recent?.total ?? 0
+                return left == right ? Self.routeOrder($0, $1) : left > right
+            }
         }
         struct Key: Hashable {
             let chain: String
@@ -230,6 +292,11 @@ struct FlightMapData: Decodable, Hashable, Sendable {
         }.sorted(by: Self.routeOrder)
     }
 
+    func historicalOnly() -> FlightMapData {
+        FlightMapData(generatedAt: generatedAt, online: false, historyError: historyError, geoNotice: geoNotice,
+                      origins: origins, preferredOriginID: preferredOriginID, buckets: buckets)
+    }
+
     func origin(selectedID: String?) -> FlightPlace? {
         let requested = selectedID ?? preferredOriginID
         return originChoices.first { $0.id == requested && $0.coordinate != nil }
@@ -251,7 +318,7 @@ struct FlightMapData: Decodable, Hashable, Sendable {
         return try decoder.decode(FlightMapData.self, from: data)
     }
 
-    fileprivate static func addBytes(_ left: Int64, _ right: Int64) -> Int64 {
+    static func addBytes(_ left: Int64, _ right: Int64) -> Int64 {
         let (sum, overflow) = max(0, left).addingReportingOverflow(max(0, right))
         return overflow ? Int64.max : sum
     }

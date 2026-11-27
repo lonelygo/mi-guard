@@ -23,14 +23,15 @@ import (
 )
 
 type source interface {
-	ActiveTraffic(context.Context) ([]mihomo.TrafficConnection, error)
+	ActiveTraffic(context.Context) (mihomo.TrafficSnapshot, error)
 }
-type route struct{ label, entry, via, provenance, target string }
+type route struct{ label, entry, via, provenance, target, hops string }
 type count struct{ up, down, connections int64 }
 type reading struct {
 	r route
 	count
-	start time.Time
+	start       time.Time
+	sourceIndex int // position in this snapshot, without retaining destination metadata
 }
 type snapshot map[string]reading
 
@@ -38,15 +39,23 @@ type Monitor struct {
 	core       source
 	country    *CountryDB
 	names      map[string]string
+	managed    []string
 	explicitDB bool
 	geoCache   map[netip.Addr]string
 }
 
 func New(c config.Config, core source) *Monitor {
+	var managed []string
+	for _, group := range c.Groups {
+		managed = append(managed, group.Name)
+		if group.Chain != "" {
+			managed = append(managed, group.Chain)
+		}
+	}
 	return &Monitor{
 		core: core, country: discoverCountry(c.FlightMap.CountryDB, c.Mihomo.ConfigPath),
 		names: c.FlightMap.RouteRegions, explicitDB: c.FlightMap.CountryDB != "",
-		geoCache: make(map[netip.Addr]string),
+		geoCache: make(map[netip.Addr]string), managed: managed,
 	}
 }
 func (m *Monitor) Close() { m.country.close() }
@@ -73,21 +82,30 @@ func (m *Monitor) locate(raw string) string {
 	return v
 }
 
-func routeLabel(chains []string) string {
+func projectedRoute(chains []string, detailed bool) route {
 	if len(chains) == 0 {
-		return cleanLabel("")
+		return route{label: "未注明线路"}
 	}
-	labels := make([]string, 0, min(len(chains), 12))
-	if len(chains) > 12 {
+	limit := len(chains)
+	if !detailed {
+		limit = min(limit, 12)
+	}
+	labels := make([]string, 0, limit)
+	if limit < len(chains) {
 		labels = append(labels, "…")
 	}
-	for i := min(len(chains), 12) - 1; i >= 0; i-- {
-		labels = append(labels, cleanLabel(chains[i]))
+	for i := limit - 1; i >= 0; i-- {
+		labels = append(labels, cleanLabel(chains[i], detailed))
 	}
-	return strings.Join(labels, " → ")
+	r := route{label: strings.Join(labels, " → ")}
+	if detailed {
+		// Exact hop boundaries survive even if a name contains the display arrow.
+		r.hops = strings.Join(labels, "\x00")
+	}
+	return r
 }
 
-func cleanLabel(name string) string {
+func cleanLabel(name string, detailed bool) string {
 	if name == "" {
 		return "未注明线路"
 	}
@@ -95,19 +113,18 @@ func cleanLabel(name string) string {
 	if host, _, err := net.SplitHostPort(name); err == nil {
 		ipText = host
 	}
-	if _, err := netip.ParseAddr(strings.Trim(ipText, "[]")); err == nil || strings.ContainsAny(name, "/@\\?#") || len(name) > 256 || strings.IndexFunc(name, unicode.IsControl) >= 0 {
+	privatePath := strings.Contains(name, "/") && (!detailed || strings.HasPrefix(name, "/") || strings.HasPrefix(name, "~") ||
+		strings.HasPrefix(name, ".") || strings.Contains(name, ":/") || strings.Contains(name, "//"))
+	if _, err := netip.ParseAddr(strings.Trim(ipText, "[]")); err == nil || privatePath || strings.ContainsAny(name, "@\\?#") || len(name) > 256 || strings.IndexFunc(name, unicode.IsControl) >= 0 {
 		hash := sha256.Sum256([]byte(name))
 		return fmt.Sprintf("私有线路 · %x", hash[:5])
 	}
 	return name
 }
-func (m *Monitor) read(ctx context.Context) (snapshot, error) {
-	connections, err := m.core.ActiveTraffic(ctx)
-	if err != nil {
-		return nil, err
-	}
+func (m *Monitor) project(connections []mihomo.TrafficConnection, detailed bool) snapshot {
 	out := make(snapshot, len(connections))
-	for _, c := range connections {
+	for i := range connections {
+		c := &connections[i]
 		if c.ID == "" || c.Upload < 0 || c.Download < 0 {
 			continue
 		}
@@ -115,7 +132,7 @@ func (m *Monitor) read(ctx context.Context) (snapshot, error) {
 		if len(c.Chains) > 0 {
 			leaf = c.Chains[0]
 		}
-		r := route{label: routeLabel(c.Chains)}
+		r := projectedRoute(c.Chains, detailed)
 		// The first chain entry is the outbound leaf. Prefer an explicit mapping
 		// for it, followed by an explicit mapping of one of its enclosing groups.
 		for _, name := range c.Chains {
@@ -146,9 +163,9 @@ func (m *Monitor) read(ctx context.Context) (snapshot, error) {
 		default:
 			r.entry = m.locate(c.Metadata.Peer)
 		}
-		out[c.ID] = reading{r: r, count: count{up: c.Upload, down: c.Download, connections: 1}, start: c.Start}
+		out[c.ID] = reading{r: r, count: count{up: c.Upload, down: c.Download, connections: 1}, start: c.Start, sourceIndex: i}
 	}
-	return out, nil
+	return out
 }
 
 func sum(totals map[route]count, r route, n count) {
@@ -174,19 +191,7 @@ func deltas(old, current snapshot, last, now time.Time) []history.RouteBucket {
 	}
 	grouped := map[route]count{}
 	for id, next := range current {
-		before, existed := old[id]
-		var d count
-		if existed && before.start.Equal(next.start) {
-			if next.up < before.up || next.down < before.down {
-				continue
-			}
-			d.up = next.up - before.up
-			d.down = next.down - before.down
-		} else if !next.start.Before(last) && !next.start.After(now) {
-			d = next.count
-		} else {
-			continue
-		}
+		d := connectionDelta(old, id, next, last, now)
 		if d.up != 0 || d.down != 0 || d.connections != 0 {
 			sum(grouped, next.r, d)
 		}
@@ -199,6 +204,19 @@ func deltas(old, current snapshot, last, now time.Time) []history.RouteBucket {
 		})
 	}
 	return out
+}
+
+func connectionDelta(previous snapshot, id string, next reading, last, now time.Time) count {
+	if before, ok := previous[id]; ok && before.start.Equal(next.start) {
+		if next.up < before.up || next.down < before.down || before.r.hops != next.r.hops {
+			return count{}
+		}
+		return count{up: next.up - before.up, down: next.down - before.down}
+	}
+	if !next.start.Before(last) && !next.start.After(now) {
+		return next.count
+	}
+	return count{}
 }
 
 const pollInterval = 10 * time.Second
@@ -218,11 +236,12 @@ func (m *Monitor) collect(ctx context.Context, store *history.Store, logger *slo
 	for {
 		now := time.Now()
 		if len(pending) == 0 {
-			cur, err := m.read(ctx)
+			raw, err := m.core.ActiveTraffic(ctx)
 			now = time.Now()
 			if err != nil {
 				previous = nil
 			} else {
+				cur := m.project(raw.Connections, false)
 				pending = deltas(previous, cur, last, now)
 				previous, last = cur, now
 				if len(pending) > 0 {
@@ -269,8 +288,10 @@ type pathRow struct {
 }
 type liveRow struct {
 	pathRow
-	ID     string `json:"id"`
-	Active int64  `json:"activeConnections"`
+	ID     string   `json:"id"`
+	Active int64    `json:"activeConnections"`
+	Hops   []string `json:"hops,omitempty"`
+	Recent *volume  `json:"recent,omitempty"`
 }
 type pastRow struct {
 	pathRow
@@ -279,13 +300,14 @@ type pastRow struct {
 	Connections int64     `json:"connections"`
 }
 type Frame struct {
-	GeneratedAt  time.Time `json:"generatedAt"`
-	Online       bool      `json:"online"`
-	Live         []liveRow `json:"live"`
-	Buckets      []pastRow `json:"buckets"`
-	LiveError    string    `json:"liveError,omitempty"`
-	HistoryError string    `json:"historyError,omitempty"`
-	GeoNotice    string    `json:"geoNotice,omitempty"`
+	GeneratedAt  time.Time     `json:"generatedAt"`
+	Online       bool          `json:"online"`
+	Live         []liveRow     `json:"live"`
+	Buckets      []pastRow     `json:"buckets"`
+	LiveError    string        `json:"liveError,omitempty"`
+	HistoryError string        `json:"historyError,omitempty"`
+	GeoNotice    string        `json:"geoNotice,omitempty"`
+	Activity     *liveActivity `json:"activity,omitempty"`
 }
 
 func row(r route, n count) pathRow {
@@ -297,7 +319,12 @@ func row(r route, n count) pathRow {
 	}
 	return p
 }
-func (m *Monitor) frame(ctx context.Context, now time.Time) Frame {
+func (m *Monitor) frame(ctx context.Context, session *liveSession) Frame {
+	raw, err := m.core.ActiveTraffic(ctx)
+	return m.projectFrame(time.Now(), raw, err, session)
+}
+
+func (m *Monitor) projectFrame(now time.Time, raw mihomo.TrafficSnapshot, err error, session *liveSession) Frame {
 	f := Frame{GeneratedAt: now, Live: []liveRow{}, Buckets: []pastRow{}}
 	if m.country == nil {
 		if m.explicitDB {
@@ -306,20 +333,41 @@ func (m *Monitor) frame(ctx context.Context, now time.Time) Frame {
 			f.GeoNotice = "当前使用内核报告和手动配置的地区。可指定本机 Country.mmdb 补全 IP 所在地区。"
 		}
 	}
-	active, err := m.read(ctx)
 	if err != nil {
 		f.LiveError = "暂时无法读取 Mihomo 的活跃连接。历史航线仍可查看。"
+		if session != nil {
+			session.previous = nil
+		}
 		return f
 	}
 	f.Online = true
+	active := m.project(raw.Connections, session != nil)
 	grouped := map[route]count{}
 	for _, v := range active {
 		sum(grouped, v.r, v.count)
 	}
+	var index map[route]int
+	if session != nil {
+		index = make(map[route]int, len(grouped))
+	}
 	for r, n := range grouped {
-		key := sha256.Sum256([]byte(strings.Join([]string{r.label, r.entry, r.via, r.provenance, r.target}, "\x00")))
-		f.Live = append(f.Live, liveRow{row(r, n), hex.EncodeToString(key[:12]), n.connections})
+		if session != nil {
+			index[r] = len(f.Live)
+		}
+		f.Live = append(f.Live, liveRow{pathRow: row(r, n), ID: routeID(r), Active: n.connections})
+	}
+	if session != nil {
+		f.Activity = session.observe(now, raw, active, index, f.Live)
 	}
 	slices.SortFunc(f.Live, func(a, b liveRow) int { return strings.Compare(a.ID, b.ID) })
 	return f
+}
+
+func routeID(r route) string {
+	parts := []string{r.label, r.entry, r.via, r.provenance, r.target}
+	if r.hops != "" {
+		parts = append(parts, r.hops)
+	}
+	key := sha256.Sum256([]byte(strings.Join(parts, "\x00")))
+	return hex.EncodeToString(key[:12])
 }

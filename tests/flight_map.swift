@@ -101,6 +101,21 @@ private enum FlightMapTests {
         precondition(decodedLegs.count == 2)
         precondition(FlightProjection.arc(from: decodedLegs[0].from.coordinate!, to: decodedLegs[0].to.coordinate!,
                                           in: CGSize(width: 720, height: 360)) != nil)
+        let hot = FlightRoute(id: "hot", chain: "组 → 节点", downloadBytes: 90, hops: ["组", "节点"],
+                              recent: FlightVolume(up: 0, down: 40))
+        let idle = FlightRoute(id: "idle", chain: "别的组 → 节点", downloadBytes: 90_000, hops: ["别的组", "节点"],
+                               recent: FlightVolume(up: 0, down: 0))
+        let detailed = FlightMapData(live: [idle, hot], buckets: [recentA])
+        precondition(detailed.routes(for: .live).map(\.id) == ["hot", "idle"])
+        precondition(detailed.routes(for: .live, hop: "组").map(\.id) == ["hot"])
+        precondition(detailed.routes(for: .live, hop: "节").isEmpty)
+        let connections = try! FlightMapData.decodeLine(Data(#"{"online":true,"activity":{"since":"2026-11-24T12:00:00Z","intervalSeconds":2,"coreMeter":true,"total":{"active":2,"recent":{"up":2,"down":8},"observed":{"up":12,"down":80}},"links":[{"name":"组","managed":true,"active":1,"recent":{"up":1,"down":7},"observed":{"up":10,"down":70}}],"connections":[{"id":"a","routeID":"hot","destination":"sample.example:443","bytes":{"up":1,"down":9},"recent":{"up":1,"down":7}},{"id":"b","routeID":"idle","destination":"[2001:db8::1]:53","bytes":{"up":30,"down":300},"recent":{"up":0,"down":0}}]}}"#.utf8))
+        precondition(connections.activity?.usage(for: nil)?.active == 2)
+        precondition(connections.activity?.usage(for: "组")?.observed.down == 70)
+        precondition(connections.activity?.connections(on: [hot, idle]).map(\.id) == ["a", "b"])
+        precondition(connections.activity?.connections(on: [idle]).map(\.id) == ["b"])
+        precondition(detailed.historicalOnly().live.isEmpty && detailed.historicalOnly().buckets == [recentA])
+        precondition(connections.historicalOnly().activity == nil)
         print("Flight map tests passed")
     }
 

@@ -37,16 +37,22 @@ func routeHistory(ctx context.Context, store *history.Store, now time.Time) ([]p
 	return rows, nil
 }
 
-// Display is read-only. One foreground process shares a local lookup cache,
-// refreshes live connections every five seconds and re-queries history each minute.
-func (m *Monitor) Display(ctx context.Context, store *history.Store, w io.Writer, watch bool) error {
+// Display is read-only. Connection destinations are emitted only on explicit
+// request. The detailed reader keeps an in-memory baseline for live rates.
+func (m *Monitor) Display(ctx context.Context, store *history.Store, w io.Writer, watch, connections bool) error {
 	enc := json.NewEncoder(w)
+	interval := 5 * time.Second
+	var session *liveSession
+	if connections {
+		session = newLiveSession(m.managed)
+		interval = liveInterval
+	}
 	var cached []pastRow
 	var historyError string
 	var refreshed time.Time
 	for {
-		now := time.Now()
-		f := m.frame(ctx, now)
+		f := m.frame(ctx, session)
+		now := f.GeneratedAt
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
@@ -73,7 +79,7 @@ func (m *Monitor) Display(ctx context.Context, store *history.Store, w io.Writer
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case <-time.After(5 * time.Second):
+		case <-time.After(interval):
 		}
 	}
 }

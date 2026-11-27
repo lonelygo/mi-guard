@@ -4,22 +4,28 @@ import SwiftUI
 
 struct FlightStreamDecoder {
     private var buffer = Data()
-    private let maximumLineBytes = 4 * 1024 * 1024
+    // A detailed projection can include every connection in a 16 MiB controller snapshot.
+    let maximumLineBytes: Int
+
+    init(maximumLineBytes: Int = 32 * 1024 * 1024) { self.maximumLineBytes = maximumLineBytes }
 
     mutating func append(_ data: Data) throws -> [Data] {
-        buffer.append(data)
-        guard buffer.count <= maximumLineBytes || buffer.contains(0x0A) else { throw FlightStreamError.lineTooLong }
         var lines: [Data] = []
-        while let newline = buffer.firstIndex(of: 0x0A) {
-            guard buffer.distance(from: buffer.startIndex, to: newline) <= maximumLineBytes else {
-                throw FlightStreamError.lineTooLong
-            }
-            let line = clean(Data(buffer[..<newline]))
-            buffer.removeSubrange(...newline)
+        var start = data.startIndex
+        while let newline = data[start...].firstIndex(of: 0x0A) {
+            try appendChunk(data[start..<newline])
+            let line = clean(buffer)
+            buffer.removeAll(keepingCapacity: false)
             if !line.isEmpty { lines.append(line) }
+            start = data.index(after: newline)
         }
-        if buffer.count > maximumLineBytes { throw FlightStreamError.lineTooLong }
+        try appendChunk(data[start...])
         return lines
+    }
+
+    private mutating func appendChunk(_ chunk: Data) throws {
+        guard chunk.count <= maximumLineBytes - buffer.count else { throw FlightStreamError.lineTooLong }
+        buffer.append(chunk)
     }
 
     mutating func finish() throws -> [Data] {
@@ -40,12 +46,12 @@ struct FlightStreamDecoder {
 enum FlightStreamError: LocalizedError {
     case lineTooLong
 
-    var errorDescription: String? { "线路数据单行超过 4 MiB，已停止读取。" }
+    var errorDescription: String? { "线路快照超过大小上限，已停止读取。" }
 }
 
 enum FlightCommand {
     static func arguments(configURL: URL?) -> [String] {
-        var result = ["flights", "--watch"]
+        var result = ["flights", "--watch", "--connections"]
         if let configURL { result += ["-c", configURL.standardizedFileURL.path] }
         return result
     }
@@ -206,7 +212,8 @@ final class FlightPanelController: ObservableObject {
         connecting = true
         do {
             session = try launcher.launch(reader: reader, configURL: configURL, receive: { [weak self] line in
-                DispatchQueue.main.async { self?.receive(line, generation: token) }
+                let frame = Result { try FlightMapData.decodeLine(line) }
+                DispatchQueue.main.async { self?.receive(frame, generation: token) }
             }, failure: { [weak self] error in
                 DispatchQueue.main.async { self?.fail(error, generation: token) }
             }, finish: { [weak self] status in
@@ -218,13 +225,14 @@ final class FlightPanelController: ObservableObject {
         }
     }
 
-    private func receive(_ line: Data, generation token: Int) {
+    private func receive(_ frame: Result<FlightMapData, Error>, generation token: Int) {
         guard token == generation else { return }
         do {
-            data = try FlightMapData.decodeLine(line)
+            data = try frame.get()
             connecting = false
             streamProblem = nil
         } catch {
+            data = data?.historicalOnly()
             connecting = false
             streamProblem = "收到无法解析的线路数据：\(error.localizedDescription)"
         }
@@ -234,6 +242,7 @@ final class FlightPanelController: ObservableObject {
         guard token == generation else { return }
         generation += 1
         connecting = false
+        data = data?.historicalOnly()
         streamProblem = error.localizedDescription
         session?.stop()
         session = nil
@@ -241,6 +250,8 @@ final class FlightPanelController: ObservableObject {
 
     private func finish(_ status: Int32, generation token: Int) {
         guard token == generation else { return }
+        generation += 1
+        data = data?.historicalOnly()
         session = nil
         connecting = false
         if status != 0 {
@@ -257,6 +268,7 @@ final class FlightPanelController: ObservableObject {
         session?.stop()
         session = nil
         connecting = false
+        data = data?.historicalOnly()
     }
 }
 
@@ -351,7 +363,7 @@ struct FlightPanel: View {
                     .padding(14).frame(width: 330, alignment: .leading)
                 }
             }
-            FlightOnlineBadge(online: controller.data?.online)
+            FlightOnlineBadge(online: controller.connecting ? nil : controller.data?.online)
             Button(action: controller.refresh) { Label("重新连接", systemImage: "arrow.clockwise") }
                 .disabled(controller.connecting)
         }
@@ -365,7 +377,7 @@ struct FlightPanel: View {
         }
         if let error = controller.data?.liveError {
             FlightNotice(symbol: "bolt.slash", title: "实时线路暂不可用", detail: error, color: .orange)
-        } else if controller.data?.online == false {
+        } else if controller.data?.online == false && !controller.connecting && controller.streamProblem == nil {
             FlightNotice(symbol: "bolt.slash", title: "Mihomo 当前离线",
                          detail: "历史地图仍可查看。重新上线后点击重新连接即可恢复实时线路。", color: .orange)
         }

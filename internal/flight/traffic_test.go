@@ -27,7 +27,7 @@ func TestControllerToFlightProjection(t *testing.T) {
 	defer srv.Close()
 	m := New(config.Config{FlightMap: config.FlightMap{RouteRegions: map[string]string{"Group": "HK"}}}, mihomo.New(srv.URL, "local"))
 	defer m.Close()
-	f := m.frame(context.Background(), time.Now())
+	f := m.frame(context.Background(), nil)
 	if !f.Online || len(f.Live) != 3 {
 		t.Fatalf("bad live success/count: %v/%d", f.Online, len(f.Live))
 	}
@@ -59,8 +59,11 @@ func TestDeltasHaveAnObservedWindow(t *testing.T) {
 	start := now.Add(-time.Hour)
 	r := route{label: "node", target: "US"}
 	then := now.Add(-pollInterval)
-	old := snapshot{"same": {r, count{10, 100, 1}, start}, "reset": {r, count{20, 30, 1}, start}, "gone": {r, count{9, 9, 1}, start}}
-	next := snapshot{"same": {r, count{13, 109, 1}, start}, "reset": {r, count{1, 2, 1}, start}, "new": {r, count{2, 4, 1}, then.Add(time.Second)}, "missed": {r, count{999, 999, 1}, start}}
+	record := func(up, down int64, at time.Time) reading {
+		return reading{r: r, count: count{up, down, 1}, start: at}
+	}
+	old := snapshot{"same": record(10, 100, start), "reset": record(20, 30, start), "gone": record(9, 9, start)}
+	next := snapshot{"same": record(13, 109, start), "reset": record(1, 2, start), "new": record(2, 4, then.Add(time.Second)), "missed": record(999, 999, start)}
 	got := deltas(old, next, then, now)
 	if len(got) != 1 || got[0].DownloadBytes != 13 || got[0].UploadBytes != 5 || got[0].Connections != 1 {
 		t.Fatalf("bad delta %v", got)
@@ -72,8 +75,8 @@ func TestDeltasHaveAnObservedWindow(t *testing.T) {
 
 type unavailable struct{}
 
-func (unavailable) ActiveTraffic(context.Context) ([]mihomo.TrafficConnection, error) {
-	return nil, errors.New("controller diagnostic with private URL")
+func (unavailable) ActiveTraffic(context.Context) (mihomo.TrafficSnapshot, error) {
+	return mihomo.TrafficSnapshot{}, errors.New("controller diagnostic with private URL")
 }
 func TestOfflineFrameReadsHistoryWithoutReplayingOldTraffic(t *testing.T) {
 	ctx := context.Background()
@@ -82,7 +85,7 @@ func TestOfflineFrameReadsHistoryWithoutReplayingOldTraffic(t *testing.T) {
 	m := New(config.Config{}, unavailable{})
 	defer m.Close()
 	var out bytes.Buffer
-	if err := m.Display(ctx, store, &out, false); err != nil {
+	if err := m.Display(ctx, store, &out, false, false); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(out.String(), `"online":false`) || strings.Contains(out.String(), "private URL") {

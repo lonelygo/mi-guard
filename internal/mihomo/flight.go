@@ -6,27 +6,35 @@ import (
 	"time"
 )
 
-// TrafficConnection is the subset used for country-level local flight maps.
-// Hostnames, process paths, source addresses and rule payloads are never decoded.
+// TrafficConnection projects only fields used by the local map and its
+// optional foreground inspector. Process paths and rule payloads are omitted.
 type TrafficConnection struct {
 	ID       string    `json:"id"`
 	Start    time.Time `json:"start"`
 	Chains   []string  `json:"chains"`
 	Upload   int64     `json:"upload"`
 	Download int64     `json:"download"`
+	Rule     string    `json:"rule"`
 	Metadata struct {
-		Destination     string   `json:"destinationIP"`
-		TargetCountries []string `json:"destinationGeoIP"`
-		Peer            string   `json:"remoteDestination"`
+		Host            string    `json:"host"`
+		Port            routePort `json:"destinationPort"`
+		Network         string    `json:"network"`
+		Inbound         string    `json:"type"`
+		Process         string    `json:"process"`
+		Destination     string    `json:"destinationIP"`
+		TargetCountries []string  `json:"destinationGeoIP"`
+		Peer            string    `json:"remoteDestination"`
 	} `json:"metadata"`
 }
 
-func (c *Client) ActiveTraffic(ctx context.Context) ([]TrafficConnection, error) {
-	var data struct {
-		Connections []TrafficConnection `json:"connections"`
-	}
-	if err := c.json(ctx, http.MethodGet, "/connections", nil, &data); err != nil {
-		return nil, err
-	}
-	return data.Connections, nil
+type TrafficSnapshot struct {
+	Connections []TrafficConnection `json:"connections"`
+	Upload      *int64              `json:"uploadTotal"`
+	Download    *int64              `json:"downloadTotal"`
+}
+
+func (c *Client) ActiveTraffic(ctx context.Context) (TrafficSnapshot, error) {
+	var data TrafficSnapshot
+	err := c.json(ctx, http.MethodGet, "/connections", nil, &data)
+	return data, err
 }

@@ -156,7 +156,7 @@ func run(ctx context.Context, args []string) error {
 	fs.StringVar(&path, "config", path, "guard YAML file")
 	var opt benchOptions
 	var live bool
-	var watch bool
+	var watch, connections bool
 	var decisionID string
 	switch cmd {
 	case "bench":
@@ -174,6 +174,7 @@ func run(ctx context.Context, args []string) error {
 		fs.BoolVar(&live, "probe", false, "also probe managed live-path liveness and configured geography")
 	case "flights":
 		fs.BoolVar(&watch, "watch", false, "follow regional connections and history as newline-delimited JSON")
+		fs.BoolVar(&connections, "connections", false, "include live destinations, connection counters and per-hop usage; --watch samples every second")
 	case "history":
 		fs.StringVar(&decisionID, "decision", "", "include a specific recorded decision by ID")
 	case "init", "check", "daemon", "notify-setup":
@@ -239,7 +240,7 @@ func run(ctx context.Context, args []string) error {
 	if cmd == "flights" {
 		monitor := flight.New(c, r.Core)
 		defer monitor.Close()
-		return monitor.Display(ctx, r.Store, os.Stdout, watch)
+		return monitor.Display(ctx, r.Store, os.Stdout, watch, connections)
 	}
 	f, err := config.ReadCoreFile(c.Mihomo.ConfigPath)
 	if err != nil {

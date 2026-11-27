@@ -18,6 +18,8 @@ struct FlightMapView: View {
     @SwiftUI.State private var selectedRouteID: String?
     @SwiftUI.State private var choosingOrigin = false
     @SwiftUI.State private var rankingExpanded = false
+    @SwiftUI.State private var showConnections = false
+    @SwiftUI.State private var focusedHop: String?
     @AppStorage("flightMap.originID") private var originID = ""
 
     init(data: FlightMapData, initialHorizon: FlightHorizon = .live,
@@ -28,14 +30,25 @@ struct FlightMapView: View {
     }
 
     var body: some View {
-        let routes = data.routes(for: horizon, now: data.generatedAt ?? Date())
+        let routes = data.routes(for: horizon, now: data.generatedAt ?? Date(), hop: focusedHop)
         let origin = data.origin(selectedID: originID.isEmpty ? nil : originID)
         VStack(alignment: .leading, spacing: 10) {
             controls(origin: origin)
+            if horizon == .live, let activity = data.activity {
+                FlightActivityStrip(activity: activity, hop: $focusedHop, showingConnections: $showConnections)
+            }
             GeometryReader { geometry in
                 ZStack(alignment: .topTrailing) {
                     map(routes: routes, origin: origin)
-                    if rankingExpanded {
+                    if showConnections, horizon == .live, let activity = data.activity {
+                        FlightConnectionsInspector(activity: activity, routes: routes, close: { showConnections = false }) { routeID in
+                            select(routeID)
+                            showConnections = false
+                        }
+                        .frame(width: max(1, min(420, geometry.size.width - 24, max(295, geometry.size.width * 0.44))),
+                               height: max(90, geometry.size.height - FlightMapStyle.captionBand - 24))
+                        .padding(12)
+                    } else if rankingExpanded {
                         routeList(routes: routes)
                             .frame(width: min(292, max(238, geometry.size.width * 0.32)))
                             .frame(maxHeight: max(190, geometry.size.height - 72), alignment: .top)
@@ -57,8 +70,8 @@ struct FlightMapView: View {
         .onAppear {
             preserveOrSelectFirst(in: routes)
         }
-        .onChange(of: horizon) { _ in preserveOrSelectFirst(in: data.routes(for: horizon, now: data.generatedAt ?? Date())) }
-        .onChange(of: data) { _ in preserveOrSelectFirst(in: data.routes(for: horizon, now: data.generatedAt ?? Date())) }
+        .onChange(of: routes.map(\.id)) { _ in preserveOrSelectFirst(in: routes) }
+        .onChange(of: horizon) { _ in showConnections = false }
     }
 
     private func controls(origin: FlightPlace?) -> some View {
@@ -84,13 +97,15 @@ struct FlightMapView: View {
 
     private func map(routes: [FlightRoute], origin: FlightPlace?) -> some View {
         FlightMapCanvas(routes: routes, origin: origin, showTargets: showTargets, animated: horizon == .live,
+                        metered: horizon == .live && data.activity != nil,
                         selectedRouteID: selectedRouteID,
                         bottomReserved: selectedRouteID == nil ? 0 : FlightMapStyle.captionBand) { id in
             select(id)
         }
         .overlay(alignment: .bottom) {
             if let route = routes.first(where: { $0.id == selectedRouteID }) {
-                FlightRouteCaption(route: route, live: horizon == .live)
+                FlightRouteCaption(route: route, live: horizon == .live,
+                                   interval: horizon == .live ? data.activity?.intervalSeconds : nil)
                     .padding(.horizontal, 18).padding(.bottom, 16)
             }
         }
@@ -111,7 +126,8 @@ struct FlightMapView: View {
                 .buttonStyle(.plain).help("收起线路排行")
             }
             if horizon == .live {
-                Text("字节数为当前活跃连接建立以来的累计值。").font(.caption).foregroundColor(.secondary)
+                Text(data.activity == nil ? "字节数为当前活跃连接建立以来的累计值。" : "按最近一个采样间隔的传输量排序，累计值来自当前活跃连接。")
+                    .font(.caption).foregroundColor(.secondary)
             } else {
                 Text("守护进程每 10 秒采样。短连接和连接关闭前的末段可能缺失，观测量是实际流量的下界。")
                     .font(.caption).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
@@ -248,6 +264,7 @@ private extension FlightRoute {
 private struct FlightRouteCaption: View {
     let route: FlightRoute
     let live: Bool
+    let interval: Double?
 
     var body: some View {
         HStack(spacing: 12) {
@@ -260,8 +277,13 @@ private struct FlightRouteCaption: View {
             }
             Spacer(minLength: 10)
             VStack(alignment: .trailing, spacing: 4) {
-                Text(FlightMapFormat.bytes(route.bytes)).font(.callout.monospacedDigit().weight(.semibold))
-                Text(live ? "\(route.activeConnections) 条活跃连接" : "\(route.activeConnections) 条观测")
+                if let interval {
+                    Text("↓ \(FlightMapFormat.rate(route.recent?.down ?? 0, seconds: interval))   ↑ \(FlightMapFormat.rate(route.recent?.up ?? 0, seconds: interval))")
+                        .font(.callout.monospacedDigit().weight(.semibold))
+                } else {
+                    Text(FlightMapFormat.bytes(route.bytes)).font(.callout.monospacedDigit().weight(.semibold))
+                }
+                Text(live ? "\(route.activeConnections) 条活跃连接 · 累计 \(FlightMapFormat.bytes(route.bytes))" : "\(route.activeConnections) 条观测")
                     .font(.caption).foregroundColor(.white.opacity(0.70))
             }
         }
@@ -281,6 +303,7 @@ private struct FlightMapCanvas: View {
     let origin: FlightPlace?
     let showTargets: Bool
     let animated: Bool
+    let metered: Bool
     let selectedRouteID: String?
     let bottomReserved: CGFloat
     let select: (String) -> Void
@@ -290,7 +313,8 @@ private struct FlightMapCanvas: View {
     @Environment(\.controlActiveState) private var controlActiveState
 
     var body: some View {
-        let activeAnimation = animated && !reduceMotion && controlActiveState != .inactive
+        let activeAnimation = animated && !reduceMotion && controlActiveState != .inactive &&
+            (!metered || routes.contains { ($0.recent?.total ?? 0) > 0 })
         ZStack {
             Canvas { context, size in
                 drawBackground(context: &context, size: size)
@@ -302,7 +326,7 @@ private struct FlightMapCanvas: View {
                     let size = projectedSize(size)
                     // Wrapped arcs belong to the geographic viewport, including on letterboxed windows.
                     context.clip(to: Path(FlightProjection.mapRect(in: size)))
-                    let peak = max(1, routes.map(\.bytes).max() ?? 1)
+                    let peak = max(1, routes.map(weight).max() ?? 1)
                     for route in routes where route.id != selectedRouteID {
                         draw(route: route, context: &context, size: size, peak: peak, selected: false,
                              time: timeline.date.timeIntervalSinceReferenceDate, animate: activeAnimation)
@@ -376,27 +400,38 @@ private struct FlightMapCanvas: View {
 
     private func draw(route: FlightRoute, context: inout GraphicsContext, size: CGSize, peak: Int64,
                       selected: Bool, time: TimeInterval, animate: Bool) {
-        let width = routeWidth(route.bytes, peak: peak) + (selected ? 0.35 : 0)
-        let opacity = selected ? 0.86 : 0.36
+        let weight = weight(route)
+        let width = routeWidth(weight, peak: peak) + (selected ? 0.35 : 0)
+        let opacity = selected ? 0.86 : (metered && weight == 0 ? 0.18 : 0.50)
         for (legIndex, leg) in route.legs(origin: origin, includeTarget: showTargets).enumerated() {
             guard let from = leg.from.coordinate, let to = leg.to.coordinate else { continue }
             let color = legColor(leg.kind).opacity(opacity)
             for arc in FlightProjection.shiftedArcs(from: from, to: to, in: size) {
                 var path = Path(); path.move(to: arc.0); path.addQuadCurve(to: arc.2, control: arc.1)
                 context.stroke(path, with: .color(color), style: StrokeStyle(lineWidth: width, lineCap: .round))
-                if animate && (selected || route.activeConnections > 0) {
+                if animate && (!metered || weight > 0) {
                     let speed = 0.10 + Double(route.activeConnections.clamped(to: 0...20)) / 260
                     let progress = (time * speed + Double(legIndex) * 0.19).truncatingRemainder(dividingBy: 1)
-                    let point = FlightProjection.quadraticPoint(progress, start: arc.0, control: arc.1, end: arc.2)
-                    let glow = CGRect(x: point.x - width * 1.7, y: point.y - width * 1.7,
-                                      width: width * 3.4, height: width * 3.4)
-                    context.fill(Path(ellipseIn: glow), with: .color(color.opacity(0.24)))
-                    let dot = CGRect(x: point.x - max(1.8, width / 2), y: point.y - max(1.8, width / 2),
-                                     width: max(3.6, width), height: max(3.6, width))
-                    context.fill(Path(ellipseIn: dot), with: .color(color))
+                    if !metered || (route.recent?.up ?? 0) > 0 {
+                        drawPulse(at: progress, arc: arc, width: width, color: color, context: &context)
+                    }
+                    if metered && (route.recent?.down ?? 0) > 0 {
+                        drawPulse(at: 1 - progress, arc: arc, width: width, color: color, context: &context)
+                    }
                 }
             }
         }
+    }
+
+    private func weight(_ route: FlightRoute) -> Int64 { metered ? route.recent?.total ?? 0 : route.bytes }
+
+    private func drawPulse(at progress: Double, arc: (CGPoint, CGPoint, CGPoint), width: CGFloat,
+                           color: Color, context: inout GraphicsContext) {
+        let point = FlightProjection.quadraticPoint(progress, start: arc.0, control: arc.1, end: arc.2)
+        let radius = max(1.8, width / 2)
+        let dot = CGRect(x: point.x - radius, y: point.y - radius, width: radius * 2, height: radius * 2)
+        context.fill(Path(ellipseIn: dot.insetBy(dx: -1, dy: -1)), with: .color(color.opacity(0.24)))
+        context.fill(Path(ellipseIn: dot), with: .color(color))
     }
 
     private func drawMarkers(context: inout GraphicsContext, size: CGSize) {
@@ -474,7 +509,7 @@ private struct FlightMapHitTargets: View {
     }
 }
 
-private enum FlightMapFormat {
+enum FlightMapFormat {
     static let byteFormatter: ByteCountFormatter = {
         let value = ByteCountFormatter()
         value.allowedUnits = [.useKB, .useMB, .useGB, .useTB]
@@ -482,7 +517,15 @@ private enum FlightMapFormat {
         return value
     }()
 
-    static func bytes(_ value: Int64) -> String { byteFormatter.string(fromByteCount: max(0, value)) }
+    static func bytes(_ value: Int64) -> String {
+        value < 1024 ? "\(max(0, value)) B" : byteFormatter.string(fromByteCount: value)
+    }
+
+    static func rate(_ bytesInInterval: Int64, seconds: Double) -> String {
+        guard seconds > 0 else { return "—" }
+        let rate = (Double(max(0, bytesInInterval)) / seconds).rounded()
+        return bytes(rate >= Double(Int64.max) ? Int64.max : Int64(rate)) + "/s"
+    }
 }
 
 private extension Int {
