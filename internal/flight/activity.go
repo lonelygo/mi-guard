@@ -41,6 +41,7 @@ type connectionDetail struct {
 	Network     string `json:"network,omitempty"`
 	Process     string `json:"process,omitempty"`
 	Rule        string `json:"rule,omitempty"`
+	RuleGroup   string `json:"ruleGroup,omitempty"`
 	Inbound     string `json:"inbound,omitempty"`
 	Bytes       volume `json:"bytes"`
 	Recent      volume `json:"recent"`
@@ -135,7 +136,7 @@ func (s *liveSession) observe(now time.Time, raw mihomo.TrafficSnapshot, current
 		a.Connections = append(a.Connections, connectionDetail{
 			ID: hex.EncodeToString(key[:12]), RouteID: row.ID, Destination: liveDestination(c),
 			Network: strings.ToUpper(shortText(c.Metadata.Network, 12)), Process: processName(c.Metadata.Process),
-			Rule: shortText(c.Rule, 64), Inbound: shortText(c.Metadata.Inbound, 32),
+			Rule: shortText(c.Rule, 64), RuleGroup: ruleGroup(c.Rule, c.RulePayload), Inbound: shortText(c.Metadata.Inbound, 32),
 			Bytes: volume{v.up, v.down}, Recent: recent,
 		})
 	}
@@ -151,6 +152,22 @@ func (s *liveSession) observe(now time.Time, raw mihomo.TrafficSnapshot, current
 	slices.SortFunc(a.Links, func(x, y linkUsage) int { return strings.Compare(x.Name, y.Name) })
 	s.previous, s.last, s.core = current, now, meter
 	return a
+}
+
+// Only named geographic categories and rule sets belong on the map.
+// Other rule payloads may contain process paths, expressions or URLs.
+func ruleGroup(rule, payload string) string {
+	switch strings.ToUpper(strings.ReplaceAll(rule, "-", "")) {
+	case "GEOSITE", "GEOIP", "RULESET":
+	default:
+		return ""
+	}
+	if len(payload) > 96 || strings.IndexFunc(payload, func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r) && !strings.ContainsRune("-._@", r)
+	}) >= 0 {
+		return ""
+	}
+	return payload
 }
 
 func shortText(value string, limit int) string {

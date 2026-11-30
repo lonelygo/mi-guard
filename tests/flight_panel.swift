@@ -7,6 +7,8 @@ private enum FlightPanelTests {
         testCommand()
         testController()
         testMapEmptyStates()
+        testMapTrafficAndPicking()
+        testFocusDetails()
         print("Flight panel tests passed")
     }
 
@@ -120,6 +122,51 @@ private enum FlightPanelTests {
         let empty = FlightMapEmptyState.resolve(routes: [], origin: cn, showTargets: true,
                                                 live: true, online: true, geoNotice: nil)
         precondition(empty?.title == "当前没有活跃连接")
+    }
+
+    private static func testMapTrafficAndPicking() {
+        let cn = FlightPlace(id: "CN", name: "CN", countryCode: "CN", latitude: nil, longitude: nil)
+        let us = FlightPlace(id: "US", name: "US", countryCode: "US", latitude: nil, longitude: nil)
+        func route(_ id: String, _ up: Int64, _ down: Int64, count: Int = 1) -> FlightRoute {
+            FlightRoute(id: id, target: us, downloadBytes: 1_000_000, activeConnections: count, recent: FlightVolume(up: up, down: down))
+        }
+        let size = CGSize(width: 800, height: 520)
+        func build(_ rows: [FlightRoute], _ interval: Double, at time: Double, previous: FlightMapScene? = nil) -> FlightMapScene {
+            FlightMapScene(.init(routes: rows, origin: cn, showTargets: true, live: true, interval: interval,
+                                 size: size, top: 44, bottom: 56), at: time, previous: previous)
+        }
+        let idle = route("idle", 0, 0, count: 90)
+        let a = build([route("busy", 1024, 65536), idle], 1, at: 100)
+        let busy = a.drawings.first(where: { $0.id == "busy" })!
+        precondition(busy.width > a.drawings[0].width && busy.download.speed > busy.upload.speed && a.hasMovingTraffic)
+        let b = build([route("busy", 2048, 131072, count: 30)], 2, at: 100.5, previous: a).drawings[0]
+        precondition(b.width == busy.width && b.upload.speed == busy.upload.speed)
+        precondition(abs(busy.upload.position(at: 100.5) - b.upload.position(at: 100.5)) < 0.0001)
+        precondition(!build([idle], 1, at: 102).hasMovingTraffic)
+        precondition(!build([route("baseline", 0, 0)], 0, at: 104).hasMovingTraffic)
+        let curve = busy.legs[0].curves[0]
+        var near = FlightProjection.quadraticPoint(0.24, start: curve.0, control: curve.1, end: curve.2)
+        near.y += 4
+        precondition(a.route(at: near, preferred: nil) == "busy" && a.route(at: near, preferred: "idle") == "idle")
+        precondition(a.route(at: curve.2, preferred: nil) == "busy" && a.route(at: .zero, preferred: nil) == nil)
+    }
+
+    private static func testFocusDetails() {
+        let json = #"""
+        {"online":true,"activity":{"since":"2026-11-30T00:00:00Z","intervalSeconds":2,"coreMeter":true,
+        "total":{"active":6,"observed":{"up":20,"down":50},"recent":{"up":8,"down":30}},"links":[],"connections":[
+        {"id":"a","routeID":"r","destination":"video.example:443","network":"TCP","rule":"GeoSite","ruleGroup":"video","recent":{"up":1,"down":8},"bytes":{"up":1,"down":10}},
+        {"id":"b","routeID":"r","destination":"VIDEO.example:8443","network":"UDP","rule":"GeoSite","ruleGroup":"video","recent":{"up":3,"down":5},"bytes":{"up":1,"down":20}},
+        {"id":"c","routeID":"r","destination":"[2001:db8::1]:53","recent":{"up":12,"down":0},"bytes":{"up":50,"down":0}},
+        {"id":"d","routeID":"r","destination":"docs.example:443","recent":{"up":7,"down":0},"bytes":{"up":50,"down":0}},
+        {"id":"e","routeID":"r","destination":"idle.example:80","recent":{"up":0,"down":0},"bytes":{"up":999,"down":999}},
+        {"id":"f","routeID":"another","destination":"other.example:80","recent":{"up":400,"down":0},"bytes":{"up":400,"down":0}}]}}
+        """#
+        let info = try! FlightMapData.decodeLine(Data(json.utf8)).activity!.details["r"]!
+        precondition(info.rules == ["GeoSite · video"])
+        precondition(info.hosts.map(\.id) == ["video.example", "2001:db8::1", "docs.example"])
+        let first = info.hosts[0]
+        precondition(first.count == 2 && first.recent.up == 4 && first.recent.down == 13 && first.busiest.network == "TCP")
     }
 
     private static func drainMainQueue() {

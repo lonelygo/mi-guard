@@ -40,8 +40,8 @@ struct FlightActivityStrip: View {
             .help(showingConnections ? "收起实时连接" : "查看当前线路的实时连接")
             .accessibilityLabel("实时连接 \(usage?.active ?? 0) 条")
         }
-        .padding(.horizontal, 11).padding(.vertical, 7)
-        .background(RoundedRectangle(cornerRadius: 8).fill(Color(nsColor: .controlBackgroundColor)))
+        .padding(.horizontal, 12).padding(.vertical, 8)
+        .flightGlass(11)
     }
 
     private func choices(_ names: [String]) -> some View {
@@ -108,7 +108,7 @@ struct FlightConnectionsInspector: View {
                                     }
                                     Text(verbatim: names[item.routeID] ?? "未注明线路")
                                         .font(.caption).lineLimit(2).foregroundColor(.secondary)
-                                    let attributes = [item.process, item.inbound?.uppercased() == "INNER" ? "内核内部" : item.inbound, item.rule]
+                                    let attributes = [item.process, item.inbound?.uppercased() == "INNER" ? "内核内部" : item.inbound, item.matchedRule]
                                         .compactMap { $0 }.filter { !$0.isEmpty }
                                     if !attributes.isEmpty {
                                         Text(verbatim: attributes.joined(separator: " · ")).font(.caption2).foregroundColor(.secondary)

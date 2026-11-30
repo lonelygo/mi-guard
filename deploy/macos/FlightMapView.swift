@@ -1,12 +1,9 @@
 import SwiftUI
 
-private enum FlightMapStyle {
+enum FlightMapStyle {
     static let cyan = Color(red: 0.18, green: 0.77, blue: 0.94)
     static let teal = Color(red: 0.20, green: 0.84, blue: 0.69)
     static let violet = Color(red: 0.70, green: 0.43, blue: 0.98)
-    static let coral = Color(red: 1.00, green: 0.42, blue: 0.43)
-    static let ink = Color(red: 0.025, green: 0.035, blue: 0.055)
-    static let captionBand: CGFloat = 86
 }
 
 struct FlightMapEmptyState: Equatable {
@@ -60,10 +57,15 @@ struct FlightMapView: View {
     @SwiftUI.State private var horizon: FlightHorizon
     @SwiftUI.State private var showTargets = true
     @SwiftUI.State private var selectedRouteID: String?
-    @SwiftUI.State private var choosingOrigin = false
+    @SwiftUI.State private var pinnedID: String?
+    @SwiftUI.State private var mapHover: String?
+    @SwiftUI.State private var hoverPoint: CGPoint?
+    @SwiftUI.State private var listHover: String?
     @SwiftUI.State private var rankingExpanded = false
     @SwiftUI.State private var showConnections = false
     @SwiftUI.State private var focusedHop: String?
+    @SwiftUI.State private var choosingOrigin = false
+    @FocusState private var rankingFocused: Bool
     @AppStorage("flightMap.originID") private var originID = ""
 
     init(data: FlightMapData, initialHorizon: FlightHorizon = .live,
@@ -78,44 +80,20 @@ struct FlightMapView: View {
         let origin = data.origin(selectedID: originID.isEmpty ? nil : originID)
         VStack(alignment: .leading, spacing: 10) {
             controls(origin: origin)
-            if horizon == .live, let activity = data.activity {
-                FlightActivityStrip(activity: activity, hop: $focusedHop, showingConnections: $showConnections)
-            }
             GeometryReader { geometry in
-                ZStack(alignment: .topTrailing) {
-                    map(routes: routes, origin: origin)
-                    if showConnections, horizon == .live, let activity = data.activity {
-                        FlightConnectionsInspector(activity: activity, routes: routes, close: { showConnections = false }) { routeID in
-                            select(routeID)
-                            showConnections = false
-                        }
-                        .frame(width: max(1, min(420, geometry.size.width - 24, max(295, geometry.size.width * 0.44))),
-                               height: max(90, geometry.size.height - FlightMapStyle.captionBand - 24))
-                        .padding(12)
-                    } else if rankingExpanded {
-                        routeList(routes: routes)
-                            .frame(width: min(292, max(238, geometry.size.width * 0.32)))
-                            .frame(maxHeight: max(190, geometry.size.height - 72), alignment: .top)
-                            .padding(12)
-                            .transition(.move(edge: .trailing).combined(with: .opacity))
-                    } else {
-                        Button { withAnimation(.easeOut(duration: 0.18)) { rankingExpanded = true } } label: {
-                            Label("线路排行 \(routes.count)", systemImage: "list.number")
-                                .font(.callout.weight(.semibold))
-                                .padding(.horizontal, 11).padding(.vertical, 8)
-                                .background(.ultraThinMaterial, in: Capsule())
-                        }
-                        .buttonStyle(.plain).padding(12)
-                        .help("展开线路流量排行")
-                    }
-                }
+                map(routes: routes, origin: origin, size: geometry.size)
             }
         }
-        .onAppear {
-            preserveOrSelectFirst(in: routes)
+        .onAppear { reconcile(routes) }
+        .onChange(of: routes.map(\.id)) { _ in reconcile(routes) }
+        .onChange(of: horizon) { _ in resetFocus(); showConnections = false }
+        .onChange(of: focusedHop) { _ in resetFocus() }
+        .onChange(of: showConnections) { open in
+            mapHover = nil
+            listHover = nil
+            if open { rankingExpanded = false; pinnedID = nil }
         }
-        .onChange(of: routes.map(\.id)) { _ in preserveOrSelectFirst(in: routes) }
-        .onChange(of: horizon) { _ in showConnections = false }
+        .onDisappear { resetFocus() }
     }
 
     private func controls(origin: FlightPlace?) -> some View {
@@ -124,91 +102,179 @@ struct FlightMapView: View {
                 ForEach(FlightHorizon.allCases) { value in Text(value.title).tag(value) }
             }
             .pickerStyle(.segmented).frame(maxWidth: 330)
-
             Spacer(minLength: 8)
             Toggle("显示目标", isOn: $showTargets).toggleStyle(.switch).controlSize(.small)
-                .help("补充代理出口到目标地区的线路")
+                .help("显示已定位的目标地区")
             Button { choosingOrigin.toggle() } label: {
                 Label(origin?.displayName ?? "选择起点", systemImage: "location")
             }
             .disabled(data.originChoices.allSatisfy { $0.coordinate == nil })
-            .help("仅保存地区级示意起点，不保存 IP 或城市")
             .popover(isPresented: $choosingOrigin, arrowEdge: .bottom) {
                 FlightOriginPicker(origins: data.originChoices, selectedID: $originID) { choosingOrigin = false }
             }
         }
     }
 
-    private func map(routes: [FlightRoute], origin: FlightPlace?) -> some View {
-        let emptyState = FlightMapEmptyState.resolve(routes: routes, origin: origin, showTargets: showTargets,
-                                                     live: horizon == .live, online: data.online,
-                                                     geoNotice: data.geoNotice)
-        return FlightMapCanvas(routes: routes, origin: origin, showTargets: showTargets, animated: horizon == .live,
-                        metered: horizon == .live && data.activity != nil,
-                        selectedRouteID: selectedRouteID,
-                        bottomReserved: selectedRouteID == nil ? 0 : FlightMapStyle.captionBand,
-                        emptyState: emptyState) { id in
-            select(id)
-        }
-        .overlay(alignment: .bottom) {
-            if let route = routes.first(where: { $0.id == selectedRouteID }) {
-                FlightRouteCaption(route: route, live: horizon == .live,
-                                   interval: horizon == .live ? data.activity?.intervalSeconds : nil)
-                    .padding(.horizontal, 18).padding(.bottom, 16)
+    private func map(routes: [FlightRoute], origin: FlightPlace?, size: CGSize) -> some View {
+        let live = horizon == .live
+        let activity = live ? data.activity : nil
+        let stripHeight: CGFloat = activity == nil ? 0 : 66
+        let railTop = stripHeight + 12
+        let rankWidth = min(282, max(214, size.width * 0.31))
+        let effectiveID = showConnections ? nil : (listHover ?? pinnedID ?? mapHover)
+        let subject = routes.first { $0.id == effectiveID }
+        let selected = routes.first { $0.id == selectedRouteID }
+        let empty = FlightMapEmptyState.resolve(routes: routes, origin: origin, showTargets: showTargets,
+                                                live: live, online: data.online, geoNotice: data.geoNotice)
+        return ZStack(alignment: .topTrailing) {
+            FlightMapCanvas(routes: routes, origin: origin, showTargets: showTargets, animated: live,
+                            interval: activity?.intervalSeconds, selectedRouteID: selectedRouteID, focusedRouteID: effectiveID,
+                            topReserved: stripHeight * 0.68, bottomReserved: 56, emptyState: empty,
+                            hover: { id, point in
+                                guard !showConnections, !rankingExpanded, pinnedID == nil else { return }
+                                mapHover = id
+                                if let point { hoverPoint = point }
+                            },
+                            select: { id in pin(id) })
+            if let activity {
+                FlightActivityStrip(activity: activity, hop: $focusedHop, showingConnections: $showConnections)
+                    .frame(maxWidth: min(720, size.width - 20))
+                    .padding([.top, .horizontal], 10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            legend(showTargets).padding(.leading, 12).padding(.top, railTop)
+                .frame(maxWidth: .infinity, alignment: .leading).allowsHitTesting(false)
+            if showConnections, let activity {
+                FlightConnectionsInspector(activity: activity, routes: routes, close: { showConnections = false }) { id in
+                    showConnections = false
+                    hoverPoint = nil
+                    pin(id)
+                }
+                .frame(width: max(1, min(420, size.width - 24, max(295, size.width * 0.44))),
+                       height: max(90, size.height - railTop - 72))
+                .padding(.trailing, 12).padding(.top, railTop)
+            } else if rankingExpanded {
+                routeList(routes: routes)
+                    .frame(width: rankWidth, height: max(110, size.height - railTop - 18))
+                    .padding(.trailing, 12).padding(.top, railTop)
+            } else {
+                Button {
+                    mapHover = nil
+                    rankingExpanded = true
+                } label: {
+                    Label("线路排行 \(routes.count)", systemImage: "list.number")
+                        .font(.callout.weight(.semibold)).padding(.horizontal, 10).padding(.vertical, 6)
+                        .flightGlass(9)
+                }
+                .buttonStyle(.plain).padding(.trailing, 12).padding(.top, size.width >= 880 ? 17 : railTop)
+            }
+
+            if let subject {
+                FlightFocusOverlay(route: subject, detail: activity?.details[subject.id], interval: activity?.intervalSeconds,
+                                   live: live, point: rankingExpanded ? nil : hoverPoint,
+                                   available: size, top: railTop, trailing: rankingExpanded ? rankWidth + 22 : 0,
+                                   close: pinnedID == nil ? nil : { resetFocus() })
+            } else if let selected, !rankingExpanded {
+                FlightRouteCaption(route: selected, live: live, interval: activity?.intervalSeconds)
+                    .padding(.horizontal, 18).padding(.bottom, 12)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+                    .allowsHitTesting(false)
             }
         }
+        .frame(width: size.width, height: size.height)
         .clipShape(RoundedRectangle(cornerRadius: 14))
-        .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(Color.secondary.opacity(0.22), lineWidth: 0.7))
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(Color.secondary.opacity(0.23), lineWidth: 0.7).allowsHitTesting(false))
+    }
+
+    private func legend(_ targets: Bool) -> some View {
+        HStack(spacing: 11) {
+            legendItem(FlightMapStyle.cyan, "起点 → 接入")
+            legendItem(FlightMapStyle.teal, "接入 → 配置地区")
+            if targets { legendItem(FlightMapStyle.violet, "→ 目标") }
+        }
+        .font(.caption2.weight(.medium)).padding(.horizontal, 9).padding(.vertical, 6)
+        .flightGlass(8)
+    }
+
+    private func legendItem(_ tint: Color, _ title: String) -> some View {
+        HStack(spacing: 5) {
+            Capsule().fill(tint).frame(width: 13, height: 2.5)
+            Text(title)
+        }
     }
 
     private func routeList(routes: [FlightRoute]) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 8) {
             HStack {
                 Text(horizon == .live ? "活跃线路" : "已观测流量排行").font(.headline)
-                Spacer()
                 Text("\(routes.count)").font(.caption.monospacedDigit()).foregroundColor(.secondary)
-                Button { withAnimation(.easeOut(duration: 0.18)) { rankingExpanded = false } } label: {
-                    Image(systemName: "xmark").frame(width: 20, height: 20)
-                }
-                .buttonStyle(.plain).help("收起线路排行")
-            }
-            if horizon == .live {
-                Text(data.activity == nil ? "字节数为当前活跃连接建立以来的累计值。" : "按最近一个采样间隔的传输量排序，累计值来自当前活跃连接。")
-                    .font(.caption).foregroundColor(.secondary)
-            } else {
-                Text("守护进程每 10 秒采样。短连接和连接关闭前的末段可能缺失，观测量是实际流量的下界。")
-                    .font(.caption).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
+                Spacer()
+                Button { closeRanking() } label: { Image(systemName: "xmark").frame(width: 22, height: 22) }
+                    .buttonStyle(.plain).accessibilityLabel("收起线路排行")
             }
             if routes.isEmpty {
-                VStack(spacing: 7) {
-                    Image(systemName: "map").font(.title2).foregroundColor(.secondary)
-                    Text(horizon == .live ? (data.online ? "当前没有活跃连接" : "尚无实时快照") : "所选时段没有观测记录").font(.callout)
-                        .multilineTextAlignment(.center).foregroundColor(.secondary)
-                }.frame(maxWidth: .infinity).padding(.vertical, 28)
+                Text(horizon == .live ? "当前范围没有活跃连接" : "所选时段没有观测记录").foregroundColor(.secondary)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                ScrollView {
-                    LazyVStack(spacing: 7) {
-                        ForEach(routes) { route in
-                            FlightRouteRow(route: route, selected: route.id == selectedRouteID) { select(route.id) }
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        LazyVStack(spacing: 3) {
+                            ForEach(routes) { route in
+                                FlightRouteRow(route: route, selected: route.id == (listHover ?? selectedRouteID),
+                                               interval: horizon == .live ? data.activity?.intervalSeconds : nil) {
+                                    listHover = nil
+                                    pin(route.id)
+                                    rankingFocused = true
+                                }
+                                .id(route.id)
+                                .onHover { inside in
+                                    if inside { listHover = route.id }
+                                    else if listHover == route.id { listHover = nil }
+                                }
+                            }
                         }
                     }
+                    .onChange(of: selectedRouteID) { id in if let id { proxy.scrollTo(id) } }
                 }
             }
         }
-        .padding(14)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
-        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color.white.opacity(0.10), lineWidth: 0.7))
-        .shadow(color: .black.opacity(0.22), radius: 16, y: 6)
+        .padding(12).frame(maxHeight: .infinity, alignment: .topLeading).flightGlass(12)
+        .focusable().focused($rankingFocused)
+        .onAppear { rankingFocused = true }
+        .onMoveCommand { direction in
+            guard !routes.isEmpty, direction == .up || direction == .down else { return }
+            let i = routes.firstIndex { $0.id == selectedRouteID } ?? (direction == .up ? routes.count : -1)
+            listHover = nil
+            pin(routes[min(routes.count - 1, max(0, i + (direction == .up ? -1 : 1)))].id)
+        }
+        .onExitCommand { closeRanking() }
+        .help("用上下方向键查看线路")
     }
 
-    private func preserveOrSelectFirst(in routes: [FlightRoute]) {
-        if !routes.contains(where: { $0.id == selectedRouteID }) { selectedRouteID = routes.first?.id }
+    private func closeRanking() {
+        rankingExpanded = false
+        resetFocus()
     }
 
-    private func select(_ id: String) {
+    private func reconcile(_ rows: [FlightRoute]) {
+        let ids = Set(rows.map(\.id))
+        if !ids.contains(selectedRouteID ?? "") { selectedRouteID = rows.first?.id }
+        if let pinnedID, !ids.contains(pinnedID) { self.pinnedID = nil }
+        if let mapHover, !ids.contains(mapHover) { self.mapHover = nil }
+        if let listHover, !ids.contains(listHover) { self.listHover = nil }
+    }
+
+    private func pin(_ id: String) {
         selectedRouteID = id
+        pinnedID = id
         onSelectRoute?(id)
+    }
+
+    private func resetFocus() {
+        listHover = nil
+        mapHover = nil
+        hoverPoint = nil
+        pinnedID = nil
     }
 }
 
@@ -255,6 +321,7 @@ private struct FlightOriginPicker: View {
 private struct FlightRouteRow: View {
     let route: FlightRoute
     let selected: Bool
+    let interval: Double?
     let action: () -> Void
 
     var body: some View {
@@ -264,7 +331,8 @@ private struct FlightRouteRow: View {
                     Circle().fill(selected ? FlightMapStyle.cyan : Color.secondary.opacity(0.45)).frame(width: 7, height: 7)
                     Text(route.mapTitle).font(.callout.weight(.medium)).lineLimit(1)
                     Spacer(minLength: 4)
-                    Text(FlightMapFormat.bytes(route.bytes)).font(.caption.monospacedDigit()).foregroundColor(.secondary)
+                    Text(interval.map { FlightMapFormat.rate(route.recent?.total ?? 0, seconds: $0) } ?? FlightMapFormat.bytes(route.bytes))
+                        .font(.caption.monospacedDigit()).foregroundColor(.secondary)
                 }
                 if !route.mapGeography.isEmpty {
                     Text(route.mapGeography.joined(separator: " · ")).font(.caption).foregroundColor(.secondary).lineLimit(2)
@@ -291,15 +359,10 @@ private struct FlightRouteRow: View {
 
 }
 
-private extension FlightRoute {
+extension FlightRoute {
     var mapTitle: String {
-        let proxy = [entry?.displayName, exit?.displayName].compactMap { $0 }.reduce(into: [String]()) { values, item in
-            if values.last != item { values.append(item) }
-        }
-        var parts = chain.isEmpty ? [] : [chain]
-        parts.append(contentsOf: proxy)
-        if let target { parts.append(target.displayName) }
-        return parts.isEmpty ? "未知线路" : parts.joined(separator: " → ")
+        if !chain.isEmpty { return chain }
+        return target?.displayName ?? exit?.displayName ?? entry?.displayName ?? "未知线路"
     }
 
     var mapGeography: [String] {
@@ -320,7 +383,7 @@ private struct FlightRouteCaption: View {
                 Text(route.mapTitle).font(.callout.weight(.semibold)).lineLimit(2).help(route.mapTitle)
                 if !route.mapGeography.isEmpty {
                     Text(route.mapGeography.joined(separator: "  ·  "))
-                        .font(.caption).foregroundColor(.white.opacity(0.70)).lineLimit(1)
+                        .font(.caption).foregroundColor(.secondary).lineLimit(1)
                 }
             }
             Spacer(minLength: 10)
@@ -332,234 +395,14 @@ private struct FlightRouteCaption: View {
                     Text(FlightMapFormat.bytes(route.bytes)).font(.callout.monospacedDigit().weight(.semibold))
                 }
                 Text(live ? "\(route.activeConnections) 条活跃连接 · 累计 \(FlightMapFormat.bytes(route.bytes))" : "\(route.activeConnections) 条观测")
-                    .font(.caption).foregroundColor(.white.opacity(0.70))
+                    .font(.caption).foregroundColor(.secondary)
             }
         }
-        .foregroundColor(.white)
         .padding(.horizontal, 14).padding(.vertical, 10)
         .frame(maxWidth: 680)
-        .background(FlightMapStyle.ink.opacity(0.88), in: RoundedRectangle(cornerRadius: 10))
-        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Color.white.opacity(0.13), lineWidth: 0.7))
-        .shadow(color: .black.opacity(0.35), radius: 10, y: 4)
+        .flightGlass(12)
         .accessibilityElement(children: .combine)
         .accessibilityLabel("已选择线路 \(route.mapTitle)，流量 \(FlightMapFormat.bytes(route.bytes))，\(route.activeConnections) 条\(live ? "活跃连接" : "观测")")
-    }
-}
-
-private struct FlightMapCanvas: View {
-    let routes: [FlightRoute]
-    let origin: FlightPlace?
-    let showTargets: Bool
-    let animated: Bool
-    let metered: Bool
-    let selectedRouteID: String?
-    let bottomReserved: CGFloat
-    let emptyState: FlightMapEmptyState?
-    let select: (String) -> Void
-
-    @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.controlActiveState) private var controlActiveState
-
-    var body: some View {
-        let activeAnimation = animated && !reduceMotion && controlActiveState != .inactive &&
-            (!metered || routes.contains { ($0.recent?.total ?? 0) > 0 })
-        ZStack {
-            Canvas { context, size in
-                drawBackground(context: &context, size: size)
-                drawWorld(context: &context, size: projectedSize(size))
-            }
-            TimelineView(.animation(minimumInterval: activeAnimation ? 1 / 30 : 1,
-                                    paused: routes.isEmpty || !activeAnimation)) { timeline in
-                Canvas { context, size in
-                    let size = projectedSize(size)
-                    // Wrapped arcs belong to the geographic viewport, including on letterboxed windows.
-                    context.clip(to: Path(FlightProjection.mapRect(in: size)))
-                    let peak = max(1, routes.map(weight).max() ?? 1)
-                    for route in routes where route.id != selectedRouteID {
-                        draw(route: route, context: &context, size: size, peak: peak, selected: false,
-                             time: timeline.date.timeIntervalSinceReferenceDate, animate: activeAnimation)
-                    }
-                    if let selected = routes.first(where: { $0.id == selectedRouteID }) {
-                        draw(route: selected, context: &context, size: size, peak: peak, selected: true,
-                             time: timeline.date.timeIntervalSinceReferenceDate, animate: activeAnimation)
-                    }
-                    drawMarkers(context: &context, size: size)
-                }
-            }
-        }
-        .background(Color(nsColor: colorScheme == .dark ? .black : .white))
-        .contentShape(Rectangle())
-        .overlay {
-            if let emptyState {
-                VStack(spacing: 7) {
-                    Image(systemName: emptyState.symbol).font(.title2).foregroundColor(FlightMapStyle.cyan)
-                    Text(emptyState.title).font(.headline)
-                    Text(emptyState.detail)
-                        .font(.callout).foregroundColor(.secondary)
-                        .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
-                }
-                .padding(.horizontal, 18).padding(.vertical, 15)
-                .frame(maxWidth: 530)
-                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12))
-                .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color.secondary.opacity(0.2), lineWidth: 0.7))
-                .padding(.horizontal, 26).padding(.bottom, bottomReserved)
-                .allowsHitTesting(false)
-                .accessibilityElement(children: .combine)
-                .accessibilityLabel("\(emptyState.title)。\(emptyState.detail)")
-            }
-        }
-        .overlay(alignment: .topLeading) {
-            HStack(spacing: 10) {
-                FlightLegend(color: FlightMapStyle.cyan, title: "起点 → 接入")
-                FlightLegend(color: FlightMapStyle.teal, title: "接入 → 配置地区")
-                if showTargets { FlightLegend(color: FlightMapStyle.violet, title: "→ 目标") }
-            }
-            .padding(.horizontal, 10).padding(.vertical, 7)
-            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 8))
-            .padding(10)
-        }
-        .overlay(FlightMapHitTargets(routes: routes, origin: origin, showTargets: showTargets,
-                                     selectedRouteID: selectedRouteID, bottomReserved: bottomReserved, select: select))
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel("网络线路地图")
-    }
-
-    private func projectedSize(_ size: CGSize) -> CGSize {
-        CGSize(width: size.width, height: max(1, size.height - min(bottomReserved, size.height * 0.32)))
-    }
-
-    private func drawBackground(context: inout GraphicsContext, size: CGSize) {
-        let top = colorScheme == .dark ? Color(red: 0.045, green: 0.060, blue: 0.082) : Color(red: 0.925, green: 0.955, blue: 0.960)
-        let bottom = colorScheme == .dark ? FlightMapStyle.ink : Color(red: 0.845, green: 0.905, blue: 0.910)
-        context.fill(Path(CGRect(origin: .zero, size: size)), with: .linearGradient(Gradient(colors: [top, bottom]),
-                                                                                   startPoint: .zero, endPoint: CGPoint(x: 0, y: size.height)))
-    }
-
-    private func drawWorld(context: inout GraphicsContext, size: CGSize) {
-        let rect = FlightProjection.mapRect(in: size)
-        let cloud = FlightLandDotCache.cloud(in: size)
-        let spacing = rect.width / CGFloat(cloud.columns)
-        let diameter = min(2.2, max(1.25, spacing * 0.25))
-        var dots = Path()
-        for point in cloud.normalizedPoints {
-            let center = CGPoint(x: rect.minX + point.x * rect.width, y: rect.minY + point.y * rect.height)
-            dots.addEllipse(in: CGRect(x: center.x - diameter / 2, y: center.y - diameter / 2,
-                                       width: diameter, height: diameter))
-        }
-        let color = colorScheme == .dark ? Color.white.opacity(0.22)
-            : Color(red: 0.15, green: 0.34, blue: 0.35).opacity(0.30)
-        context.fill(dots, with: .color(color))
-    }
-
-    private func draw(route: FlightRoute, context: inout GraphicsContext, size: CGSize, peak: Int64,
-                      selected: Bool, time: TimeInterval, animate: Bool) {
-        let weight = weight(route)
-        let width = routeWidth(weight, peak: peak) + (selected ? 0.35 : 0)
-        let opacity = selected ? 0.86 : (metered && weight == 0 ? 0.18 : 0.50)
-        for (legIndex, leg) in route.legs(origin: origin, includeTarget: showTargets).enumerated() {
-            guard let from = leg.from.coordinate, let to = leg.to.coordinate else { continue }
-            let color = legColor(leg.kind).opacity(opacity)
-            for arc in FlightProjection.shiftedArcs(from: from, to: to, in: size) {
-                var path = Path(); path.move(to: arc.0); path.addQuadCurve(to: arc.2, control: arc.1)
-                context.stroke(path, with: .color(color), style: StrokeStyle(lineWidth: width, lineCap: .round))
-                if animate && (!metered || weight > 0) {
-                    let speed = 0.10 + Double(route.activeConnections.clamped(to: 0...20)) / 260
-                    let progress = (time * speed + Double(legIndex) * 0.19).truncatingRemainder(dividingBy: 1)
-                    if !metered || (route.recent?.up ?? 0) > 0 {
-                        drawPulse(at: progress, arc: arc, width: width, color: color, context: &context)
-                    }
-                    if metered && (route.recent?.down ?? 0) > 0 {
-                        drawPulse(at: 1 - progress, arc: arc, width: width, color: color, context: &context)
-                    }
-                }
-            }
-        }
-    }
-
-    private func weight(_ route: FlightRoute) -> Int64 { metered ? route.recent?.total ?? 0 : route.bytes }
-
-    private func drawPulse(at progress: Double, arc: (CGPoint, CGPoint, CGPoint), width: CGFloat,
-                           color: Color, context: inout GraphicsContext) {
-        let point = FlightProjection.quadraticPoint(progress, start: arc.0, control: arc.1, end: arc.2)
-        let radius = max(1.8, width / 2)
-        let dot = CGRect(x: point.x - radius, y: point.y - radius, width: radius * 2, height: radius * 2)
-        context.fill(Path(ellipseIn: dot.insetBy(dx: -1, dy: -1)), with: .color(color.opacity(0.24)))
-        context.fill(Path(ellipseIn: dot), with: .color(color))
-    }
-
-    private func drawMarkers(context: inout GraphicsContext, size: CGSize) {
-        var places: [String: (FlightPlace, Color)] = [:]
-        if let origin, origin.coordinate != nil { places[origin.id] = (origin, FlightMapStyle.cyan) }
-        for route in routes {
-            if let entry = route.entry, entry.coordinate != nil { places[entry.id] = (entry, FlightMapStyle.cyan) }
-            if let exit = route.exit, exit.coordinate != nil { places[exit.id] = (exit, FlightMapStyle.teal) }
-            if showTargets, let target = route.target, target.coordinate != nil { places[target.id] = (target, FlightMapStyle.violet) }
-        }
-        for (_, item) in places {
-            guard let coordinate = item.0.coordinate, let point = FlightProjection.point(for: coordinate, in: size) else { continue }
-            context.fill(Path(ellipseIn: CGRect(x: point.x - 5, y: point.y - 5, width: 10, height: 10)),
-                         with: .color(item.1.opacity(0.18)))
-            context.fill(Path(ellipseIn: CGRect(x: point.x - 2, y: point.y - 2, width: 4, height: 4)), with: .color(item.1))
-        }
-    }
-
-    private func legColor(_ kind: FlightLegKind) -> Color {
-        switch kind {
-        case .originToEntry: return FlightMapStyle.cyan
-        case .entryToExit: return FlightMapStyle.teal
-        case .exitToTarget: return FlightMapStyle.violet
-        }
-    }
-
-    private func routeWidth(_ bytes: Int64, peak: Int64) -> CGFloat {
-        guard bytes > 0, peak > 0 else { return 0.9 }
-        let ratio = log10(Double(bytes) + 1) / max(1, log10(Double(peak) + 1))
-        return 0.65 + CGFloat(ratio) * 1.2
-    }
-}
-
-private struct FlightLegend: View {
-    let color: Color
-    let title: String
-
-    var body: some View {
-        HStack(spacing: 5) {
-            Capsule().fill(color).frame(width: 15, height: 3)
-            Text(title).font(.caption2).foregroundColor(.secondary)
-        }
-    }
-}
-
-private struct FlightMapHitTargets: View {
-    let routes: [FlightRoute]
-    let origin: FlightPlace?
-    let showTargets: Bool
-    let selectedRouteID: String?
-    let bottomReserved: CGFloat
-    let select: (String) -> Void
-
-    var body: some View {
-        GeometryReader { geometry in
-            ZStack {
-                ForEach(routes) { route in
-                    let size = CGSize(width: geometry.size.width,
-                                      height: max(1, geometry.size.height - min(bottomReserved, geometry.size.height * 0.32)))
-                    if let point = routeFocus(route, size: size) {
-                        Button { select(route.id) } label: { Color.clear.frame(width: 30, height: 30) }
-                            .buttonStyle(.plain).position(point)
-                            .accessibilityLabel("选择线路 \(route.id)")
-                            .accessibilityAddTraits(route.id == selectedRouteID ? [.isSelected] : [])
-                    }
-                }
-            }
-        }
-    }
-
-    private func routeFocus(_ route: FlightRoute, size: CGSize) -> CGPoint? {
-        guard let leg = route.legs(origin: origin, includeTarget: showTargets).last,
-              let from = leg.from.coordinate, let to = leg.to.coordinate else { return nil }
-        return FlightProjection.visibleMidpoint(from: from, to: to, in: size)
     }
 }
 
@@ -580,8 +423,4 @@ enum FlightMapFormat {
         let rate = (Double(max(0, bytesInInterval)) / seconds).rounded()
         return bytes(rate >= Double(Int64.max) ? Int64.max : Int64(rate)) + "/s"
     }
-}
-
-private extension Int {
-    func clamped(to range: ClosedRange<Int>) -> Int { Swift.min(range.upperBound, Swift.max(range.lowerBound, self)) }
 }

@@ -37,6 +37,7 @@ extension FlightRoute {
 
 enum FlightProjection {
     static let aspectRatio: CGFloat = 2
+    static let centralMeridian = 150.0
 
     static func mapRect(in size: CGSize) -> CGRect {
         guard size.width > 0, size.height > 0 else { return .zero }
@@ -49,7 +50,8 @@ enum FlightProjection {
     static func point(for coordinate: FlightCoordinate, in size: CGSize) -> CGPoint? {
         guard coordinate.isValid, size.width > 0, size.height > 0 else { return nil }
         let rect = mapRect(in: size)
-        return CGPoint(x: rect.minX + (coordinate.longitude + 180) / 360 * rect.width,
+        let relative = shortestLongitude(from: centralMeridian, to: coordinate.longitude) - centralMeridian
+        return CGPoint(x: rect.minX + (relative + 180) / 360 * rect.width,
                        y: rect.minY + (90 - coordinate.latitude) / 180 * rect.height)
     }
 
@@ -63,10 +65,10 @@ enum FlightProjection {
     static func arc(from: FlightCoordinate, to: FlightCoordinate, in size: CGSize) -> (start: CGPoint, control: CGPoint, end: CGPoint)? {
         guard let start = point(for: from, in: size) else { return nil }
         let rect = mapRect(in: size)
-        let unwrapped = FlightCoordinate(latitude: to.latitude,
-                                         longitude: shortestLongitude(from: from.longitude, to: to.longitude))
-        let end = CGPoint(x: rect.minX + (unwrapped.longitude + 180) / 360 * rect.width,
-                          y: rect.minY + (90 - unwrapped.latitude) / 180 * rect.height)
+        guard to.isValid else { return nil }
+        let delta = shortestLongitude(from: from.longitude, to: to.longitude) - from.longitude
+        let end = CGPoint(x: start.x + delta / 360 * rect.width,
+                          y: rect.minY + (90 - to.latitude) / 180 * rect.height)
         let distance = hypot(end.x - start.x, end.y - start.y)
         let direction: CGFloat = (start.y + end.y) / 2 < rect.midY ? 1 : -1
         let lift = min(rect.height * 0.23, max(12, distance * 0.19)) * direction
@@ -76,11 +78,13 @@ enum FlightProjection {
 
     static func shiftedArcs(from: FlightCoordinate, to: FlightCoordinate, in size: CGSize) -> [(CGPoint, CGPoint, CGPoint)] {
         guard let arc = arc(from: from, to: to, in: size) else { return [] }
-        let width = mapRect(in: size).width
-        return [-width, 0, width].map { shift in
-            (CGPoint(x: arc.start.x + shift, y: arc.start.y),
-             CGPoint(x: arc.control.x + shift, y: arc.control.y),
-             CGPoint(x: arc.end.x + shift, y: arc.end.y))
+        let bounds = mapRect(in: size)
+        return [-bounds.width, 0, bounds.width].compactMap { shift in
+            let left = min(arc.start.x, arc.end.x) + shift, right = max(arc.start.x, arc.end.x) + shift
+            guard right >= bounds.minX && left <= bounds.maxX else { return nil }
+            return (CGPoint(x: arc.start.x + shift, y: arc.start.y),
+                    CGPoint(x: arc.control.x + shift, y: arc.control.y),
+                    CGPoint(x: arc.end.x + shift, y: arc.end.y))
         }
     }
 
@@ -100,86 +104,73 @@ enum FlightProjection {
     }
 }
 
-enum FlightWorld {
-    static let land = FlightNaturalEarth.land
-}
-
-final class FlightLandDotCloud: NSObject {
-    let normalizedPoints: [CGPoint]
-    let columns: Int
-
-    init(normalizedPoints: [CGPoint], columns: Int) {
-        self.normalizedPoints = normalizedPoints
-        self.columns = columns
-    }
-}
-
-enum FlightLandDotCache {
-    private struct Polygon {
-        let points: [FlightCoordinate]
-        let longitude: ClosedRange<Double>
-        let latitude: ClosedRange<Double>
-
-        init?(_ points: [FlightCoordinate]) {
-            guard let first = points.first else { return nil }
-            var minLongitude = first.longitude, maxLongitude = first.longitude
-            var minLatitude = first.latitude, maxLatitude = first.latitude
-            for point in points.dropFirst() {
-                minLongitude = min(minLongitude, point.longitude)
-                maxLongitude = max(maxLongitude, point.longitude)
-                minLatitude = min(minLatitude, point.latitude)
-                maxLatitude = max(maxLatitude, point.latitude)
-            }
-            self.points = points
-            longitude = minLongitude...maxLongitude
-            latitude = minLatitude...maxLatitude
-        }
-
-        func contains(longitude x: Double, latitude y: Double) -> Bool {
-            guard longitude.contains(x), latitude.contains(y) else { return false }
-            var inside = false
-            var previous = points[points.count - 1]
-            for current in points {
-                if (current.latitude > y) != (previous.latitude > y) {
-                    let crossing = (previous.longitude - current.longitude) * (y - current.latitude)
-                        / (previous.latitude - current.latitude) + current.longitude
-                    if x < crossing { inside.toggle() }
+// Natural Earth splits these rings at the conventional dateline. Translate
+// each whole ring into the Pacific viewport before clipping it to the map.
+extension FlightProjection {
+    private static let land = makeLandPaths()
+    private static let borders: CGPath = {
+        let result = CGMutablePath()
+        for line in FlightNaturalEarth.boundaries {
+            for (a, b) in zip(line, line.dropFirst()) {
+                let x = (shortestLongitude(from: centralMeridian, to: a.longitude) - centralMeridian + 180) / 360
+                let next = x + (shortestLongitude(from: a.longitude, to: b.longitude) - a.longitude) / 360
+                for shift: CGFloat in [-1, 0, 1] where max(x, next) + shift >= 0 && min(x, next) + shift <= 1 {
+                    result.move(to: CGPoint(x: x + shift, y: (90 - a.latitude) / 180))
+                    result.addLine(to: CGPoint(x: next + shift, y: (90 - b.latitude) / 180))
                 }
-                previous = current
             }
-            return inside
         }
-    }
-
-    private static let polygons = FlightWorld.land.compactMap(Polygon.init)
-    private static let cache: NSCache<NSNumber, FlightLandDotCloud> = {
-        let value = NSCache<NSNumber, FlightLandDotCloud>()
-        value.countLimit = 16
-        return value
+        return result
     }()
 
-    static func cloud(in size: CGSize) -> FlightLandDotCloud {
-        let rect = FlightProjection.mapRect(in: size)
-        let columns = min(180, max(54, Int((rect.width / 8).rounded())))
-        let key = NSNumber(value: columns)
-        if let cached = cache.object(forKey: key) { return cached }
+    static func landPath(in size: CGSize) -> CGPath { scaled(land.fill, in: size) }
+    static func coastline(in size: CGSize) -> CGPath { scaled(land.coast, in: size) }
+    static func boundaries(in size: CGSize) -> CGPath { scaled(borders, in: size) }
 
-        let rows = max(27, columns / 2)
-        var points: [CGPoint] = []
-        points.reserveCapacity(columns * rows / 3)
-        for row in 0..<rows {
-            let normalizedY = (CGFloat(row) + 0.5) / CGFloat(rows)
-            let latitude = 90 - Double(normalizedY) * 180
-            for column in 0..<columns {
-                let normalizedX = (CGFloat(column) + 0.5) / CGFloat(columns)
-                let longitude = Double(normalizedX) * 360 - 180
-                if polygons.contains(where: { $0.contains(longitude: longitude, latitude: latitude) }) {
-                    points.append(CGPoint(x: normalizedX, y: normalizedY))
+    private static func scaled(_ path: CGPath, in size: CGSize) -> CGPath {
+        let rect = mapRect(in: size)
+        var transform = CGAffineTransform(a: rect.width, b: 0, c: 0, d: rect.height, tx: rect.minX, ty: rect.minY)
+        return path.copy(using: &transform) ?? CGMutablePath()
+    }
+
+    private static func makeLandPaths() -> (fill: CGPath, coast: CGPath) {
+        let fill = CGMutablePath(), coast = CGMutablePath()
+        for ring in FlightNaturalEarth.land {
+            let points = ring.map { CGPoint(x: ($0.longitude - centralMeridian + 180) / 360, y: (90 - $0.latitude) / 180) }
+            for shift: CGFloat in [0, 1] {
+                let copy = points.map { CGPoint(x: $0.x + shift, y: $0.y) }
+                let clipped = clip(clip(copy, at: 0, keepRight: true), at: 1, keepRight: false)
+                guard let first = clipped.first, clipped.count >= 3 else { continue }
+                fill.move(to: first)
+                for next in clipped.dropFirst() { fill.addLine(to: next) }
+                fill.closeSubpath()
+
+                // The source's artificial dateline edges close its fill rings.
+                // Stroke the actual coast only. The canvas clips it at the new seam.
+                for i in 1..<copy.count {
+                    let old = ring[i - 1], new = ring[i]
+                    if abs(old.longitude) == 180 && abs(new.longitude) == 180 { continue }
+                    coast.move(to: copy[i - 1])
+                    coast.addLine(to: copy[i])
                 }
             }
         }
-        let cloud = FlightLandDotCloud(normalizedPoints: points, columns: columns)
-        cache.setObject(cloud, forKey: key)
-        return cloud
+        return (fill, coast)
+    }
+
+    private static func clip(_ points: [CGPoint], at x: CGFloat, keepRight: Bool) -> [CGPoint] {
+        guard var previous = points.last else { return [] }
+        var polygon: [CGPoint] = []
+        for next in points {
+            let wasInside = keepRight ? previous.x >= x : previous.x <= x
+            let inside = keepRight ? next.x >= x : next.x <= x
+            if wasInside != inside {
+                let fraction = (x - previous.x) / (next.x - previous.x)
+                polygon.append(CGPoint(x: x, y: previous.y + (next.y - previous.y) * fraction))
+            }
+            if inside { polygon.append(next) }
+            previous = next
+        }
+        return polygon
     }
 }

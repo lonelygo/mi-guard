@@ -30,8 +30,17 @@ private enum FlightMapTests {
         let east = FlightCoordinate(latitude: 40, longitude: -170)
         precondition(FlightProjection.shortestLongitude(from: west.longitude, to: east.longitude) == 190)
         let arc = FlightProjection.arc(from: west, to: east, in: size)!
-        precondition(arc.end.x > size.width)
-        precondition(FlightProjection.shiftedArcs(from: west, to: east, in: size).count == 3)
+        precondition(arc.start.x < arc.end.x && arc.end.x < size.width)
+        precondition(FlightProjection.shiftedArcs(from: west, to: east, in: size).count == 1)
+        for (from, to) in [(cn, us), (us, cn), (sg, us), (hk, us)] {
+            let arcs = FlightProjection.shiftedArcs(from: from.coordinate!, to: to.coordinate!, in: size)
+            precondition(arcs.count == 1)
+            for point in [arcs[0].0, arcs[0].1, arcs[0].2] { precondition(CGRect(origin: .zero, size: size).contains(point)) }
+        }
+        let brazil = FlightCoordinate(latitude: -12, longitude: -50)
+        let ireland = FlightCoordinate(latitude: 54, longitude: -8)
+        precondition(FlightProjection.shiftedArcs(from: brazil, to: ireland, in: size).count == 2)
+        precondition(FlightProjection.point(for: .init(latitude: 0, longitude: 150), in: size) == CGPoint(x: 180, y: 90))
         let midpoint = FlightProjection.quadraticPoint(0.5, start: arc.start, control: arc.control, end: arc.end)
         precondition(midpoint.x.isFinite && midpoint.y.isFinite)
         precondition(FlightProjection.point(for: invalidCoordinate(), in: size) == nil)
@@ -49,9 +58,13 @@ private enum FlightMapTests {
         precondition(FlightProjection.mapRect(in: wide).contains(visible))
         let reverse = FlightProjection.visibleMidpoint(from: acrossPacific, to: west, in: wide)!
         precondition(abs(visible.x - reverse.x) < 0.001 && abs(visible.y - reverse.y) < 0.001)
-        let dotCloud = FlightLandDotCache.cloud(in: tall)
-        precondition(dotCloud.normalizedPoints.count > 500)
-        precondition(FlightLandDotCache.cloud(in: tall) === dotCloud)
+        let land = FlightProjection.landPath(in: tall)
+        func onLand(_ lat: Double, _ lon: Double) -> Bool {
+            land.contains(FlightProjection.point(for: .init(latitude: lat, longitude: lon), in: tall)!)
+        }
+        precondition(onLand(36, 110) && onLand(38, -99) && onLand(-26, 134))
+        precondition(onLand(-85, -10) && onLand(-85, -60))
+        precondition(!onLand(0, 165) && !onLand(0, -150) && !onLand(0, -32))
 
         let calendar = fixedCalendar()
         let now = Date(timeIntervalSince1970: 2_000_000)

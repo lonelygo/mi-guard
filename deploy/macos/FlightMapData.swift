@@ -93,9 +93,63 @@ struct FlightConnection: Decodable, Hashable, Identifiable, Sendable {
     let network: String?
     let process: String?
     let rule: String?
+    let ruleGroup: String?
     let inbound: String?
     let bytes: FlightVolume
     let recent: FlightVolume
+
+    var destinationHost: String {
+        if destination.first == "[", let end = destination.firstIndex(of: "]") {
+            return String(destination[destination.index(after: destination.startIndex)..<end])
+        }
+        let parts = destination.split(separator: ":", maxSplits: 2)
+        if parts.count == 2, UInt16(parts[1]) != nil { return String(parts[0]).lowercased() }
+        return destination.lowercased()
+    }
+
+    var matchedRule: String? {
+        guard let rule, !rule.isEmpty else { return nil }
+        return ruleGroup.map { "\(rule) · \($0)" } ?? rule
+    }
+
+    static func busiestFirst(_ left: Self, _ right: Self) -> Bool {
+        if left.recent.total != right.recent.total { return left.recent.total > right.recent.total }
+        if left.bytes.total != right.bytes.total { return left.bytes.total > right.bytes.total }
+        return left.id < right.id
+    }
+}
+
+struct FlightHostTraffic: Identifiable, Hashable, Sendable {
+    let id: String
+    let recent: FlightVolume
+    let count: Int
+    let busiest: FlightConnection
+}
+
+struct FlightFocusDetail: Hashable, Sendable {
+    let hosts: [FlightHostTraffic]
+    let rules: [String]
+
+    init(connections: [FlightConnection]) {
+        let grouped = Dictionary(grouping: connections.filter { !$0.destination.isEmpty }, by: \.destinationHost)
+        let ranked = grouped.compactMap { host, items -> FlightHostTraffic? in
+            guard let busiest = items.min(by: FlightConnection.busiestFirst) else { return nil }
+            let traffic = items.reduce(FlightVolume(up: 0, down: 0)) { sum, item in
+                FlightVolume(up: FlightMapData.addBytes(sum.up, item.recent.up),
+                             down: FlightMapData.addBytes(sum.down, item.recent.down))
+            }
+            return FlightHostTraffic(id: host, recent: traffic, count: items.count, busiest: busiest)
+        }.sorted {
+            if $0.recent.total != $1.recent.total { return $0.recent.total > $1.recent.total }
+            if $0.busiest.bytes.total != $1.busiest.bytes.total { return $0.busiest.bytes.total > $1.busiest.bytes.total }
+            return $0.id < $1.id
+        }
+        hosts = Array(ranked.prefix(3))
+        let counts = connections.compactMap(\.matchedRule).reduce(into: [String: Int]()) { $0[$1, default: 0] += 1 }
+        rules = counts.keys.sorted {
+            counts[$0] == counts[$1] ? $0 < $1 : counts[$0, default: 0] > counts[$1, default: 0]
+        }
+    }
 }
 
 struct FlightActivity: Decodable, Hashable, Sendable {
@@ -105,6 +159,22 @@ struct FlightActivity: Decodable, Hashable, Sendable {
     let total: FlightLinkUsage
     let links: [FlightLinkUsage]
     let connections: [FlightConnection]
+    let details: [String: FlightFocusDetail]
+
+    enum CodingKeys: String, CodingKey { case since, intervalSeconds, coreMeter, total, links, connections }
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        since = try values.decode(Date.self, forKey: .since)
+        intervalSeconds = try values.decode(Double.self, forKey: .intervalSeconds)
+        coreMeter = try values.decode(Bool.self, forKey: .coreMeter)
+        total = try values.decode(FlightLinkUsage.self, forKey: .total)
+        links = try values.decode([FlightLinkUsage].self, forKey: .links)
+        connections = try values.decode([FlightConnection].self, forKey: .connections)
+        // The panel decodes frames off the main thread. Pointer moves and
+        // animation frames only read the small summary for the focused route.
+        details = Dictionary(grouping: connections, by: \.routeID).mapValues(FlightFocusDetail.init(connections:))
+    }
 
     func usage(for hop: String?) -> FlightLinkUsage? {
         guard let hop else { return total }
@@ -113,11 +183,7 @@ struct FlightActivity: Decodable, Hashable, Sendable {
 
     func connections(on routes: [FlightRoute]) -> [FlightConnection] {
         let ids = Set(routes.map(\.id))
-        return connections.filter { ids.contains($0.routeID) }.sorted {
-            if $0.recent.total != $1.recent.total { return $0.recent.total > $1.recent.total }
-            if $0.bytes.total != $1.bytes.total { return $0.bytes.total > $1.bytes.total }
-            return $0.id < $1.id
-        }
+        return connections.filter { ids.contains($0.routeID) }.sorted(by: FlightConnection.busiestFirst)
     }
 }
 

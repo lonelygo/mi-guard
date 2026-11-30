@@ -123,7 +123,7 @@ func TestLiveFallbackOmitsInnerAndRebasesAfterLongGap(t *testing.T) {
 }
 
 func TestConnectionDetailsAreOptInAndReadOnly(t *testing.T) {
-	const response = `{"connections":[{"id":"private-id","metadata":{"host":"sample.example","network":"tcp","destinationPort":"443","process":"Browser","processPath":"/private/app","sourceIP":"10.0.0.77"},"chains":["node","ordinary"],"rule":"DomainSuffix","rulePayload":"private-rule","upload":7,"download":10},{"id":"ipv6","metadata":{"destinationIP":"2001:db8::1","destinationPort":53,"host":"https://user:pass@example.org/secret"},"chains":["DIRECT"]}]}`
+	const response = `{"connections":[{"id":"private-id","metadata":{"host":"sample.example","network":"tcp","destinationPort":"443","process":"Browser","processPath":"/private/app","sourceIP":"10.0.0.77"},"chains":["node","ordinary"],"rule":"DomainSuffix","rulePayload":"private-rule","upload":7,"download":10},{"id":"ipv6","metadata":{"destinationIP":"2001:db8::1","destinationPort":53,"host":"https://user:pass@example.org/secret"},"chains":["DIRECT"],"rule":"GEOSITE","rulePayload":"test-service"},{"id":"rules","chains":["DIRECT"],"rule":"RuleSet","rulePayload":"https://redacted.invalid/private-set"}]}`
 	var calls atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
@@ -143,12 +143,12 @@ func TestConnectionDetailsAreOptInAndReadOnly(t *testing.T) {
 			t.Fatal(err)
 		}
 		body := out.String()
-		for _, want := range []string{"sample.example:443", "[2001:db8::1]:53", "Browser", "DomainSuffix", `"activity"`} {
+		for _, want := range []string{"sample.example:443", "[2001:db8::1]:53", "Browser", "DomainSuffix", `"ruleGroup":"test-service"`, `"activity"`} {
 			if strings.Contains(body, want) != detailed {
 				t.Errorf("detail %s mode %v: %s", want, detailed, body)
 			}
 		}
-		for _, secret := range []string{"private-id", "/private/app", "10.0.0.77", "private-rule", "user:pass"} {
+		for _, secret := range []string{"private-id", "/private/app", "10.0.0.77", "private-rule", "user:pass", "redacted.invalid"} {
 			if strings.Contains(body, secret) {
 				t.Errorf("unnecessary private field %s escaped", secret)
 			}

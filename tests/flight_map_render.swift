@@ -57,18 +57,73 @@ private enum FlightMapRenderTest {
         let window = NSWindow(contentRect: view.frame, styleMask: [.borderless], backing: .buffered, defer: false)
         window.contentView = view
         view.layoutSubtreeIfNeeded()
-        if arguments.contains("--connections") {
-            // Exercise the trailing connection-count button in this fixed-size render.
+        let interacting = arguments.contains("--connections") || arguments.contains("--focus") || arguments.contains("--rank-keys")
+        if interacting {
             window.setFrameOrigin(NSPoint(x: -2400, y: -1800))
+            window.acceptsMouseMovedEvents = true
             window.orderBack(nil)
             RunLoop.main.run(until: Date().addingTimeInterval(0.12))
-            let point = NSPoint(x: surfaceSize.width - 66, y: surfaceSize.height - 78)
+        }
+        let tracking = descendants(view).compactMap { $0 as? FlightMapTrackingView }.first
+        if arguments.contains("--connections"), let tracking {
+            let point = tracking.convert(CGPoint(x: min(720, tracking.bounds.width - 20) - 28, y: 35), to: nil)
             try click(point, in: window)
             RunLoop.main.run(until: Date().addingTimeInterval(0.12))
             view.layoutSubtreeIfNeeded()
             guard descendants(view).contains(where: { $0 is NSTextField || $0 is NSTextView }) else {
                 throw RenderError.controlMissing(["实时连接搜索框"])
             }
+        }
+        var hovered: (String, CGPoint)?
+        if arguments.contains("--focus") {
+            guard let tracking, let scene = tracking.scene else { throw RenderError.controlMissing(["线路命中区域"]) }
+            let candidates = scene.drawings.filter { $0.id != tracking.preferred && $0.weight > 0 }
+            for item in candidates {
+                for leg in item.legs {
+                    for arc in leg.curves {
+                        for t in [0.26, 0.36, 0.64, 0.74] {
+                            var p = FlightProjection.quadraticPoint(t, start: arc.0, control: arc.1, end: arc.2)
+                            p.y += 3 // outside a thin stroke, inside its pointer target
+                            if p.y > 98 && p.y < tracking.bounds.height - 72 && tracking.route(at: p) == item.id {
+                                hovered = (item.id, tracking.convert(p, to: nil))
+                                break
+                            }
+                        }
+                        if hovered != nil { break }
+                    }
+                    if hovered != nil { break }
+                }
+                if hovered != nil { break }
+            }
+            guard let (id, point) = hovered else { throw RenderError.controlMissing(["可悬停的跨洋航线"]) }
+            let before = tracking.preferred
+            func move(_ point: CGPoint) throws {
+                guard let event = NSEvent.mouseEvent(with: .mouseMoved, location: point, modifierFlags: [],
+                                                     timestamp: ProcessInfo.processInfo.systemUptime,
+                                                     windowNumber: window.windowNumber, context: nil,
+                                                     eventNumber: 0, clickCount: 0, pressure: 0) else { throw RenderError.failed }
+                tracking.mouseMoved(with: event)
+                RunLoop.main.run(until: Date().addingTimeInterval(0.12))
+            }
+            try move(point)
+            guard tracking.preferred == id, pickedRoute == nil else { throw RenderError.controlMissing(["悬停高亮"]) }
+            try move(tracking.convert(.zero, to: nil))
+            guard tracking.preferred == before else { throw RenderError.controlMissing(["离开航线"]) }
+            try move(point)
+            view.layoutSubtreeIfNeeded()
+        }
+        if arguments.contains("--rank-keys"), let tracking {
+            let y: CGFloat = tracking.bounds.width >= 880 ? 31 : 92
+            try click(tracking.convert(CGPoint(x: tracking.bounds.width - 62, y: y), to: nil), in: window)
+            RunLoop.main.run(until: Date().addingTimeInterval(0.15))
+            guard let down = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+                                              timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                                              context: nil, characters: "\u{f701}", charactersIgnoringModifiers: "\u{f701}",
+                                              isARepeat: false, keyCode: 125) else { throw RenderError.failed }
+            window.sendEvent(down)
+            RunLoop.main.run(until: Date().addingTimeInterval(0.12))
+            let ranked = data.routes(for: .live)
+            guard ranked.count > 1, pickedRoute == ranked[1].id else { throw RenderError.controlMissing(["排行方向键"]) }
         }
         guard let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) else {
             throw RenderError.failed
@@ -79,6 +134,11 @@ private enum FlightMapRenderTest {
             throw RenderError.failed
         }
         try image.write(to: URL(fileURLWithPath: output), options: .atomic)
+        if let (id, point) = hovered {
+            try click(point, in: window)
+            RunLoop.main.run(until: Date().addingTimeInterval(0.12))
+            guard pickedRoute == id else { throw RenderError.controlMissing(["点击固定航线"]) }
+        }
         if arguments.contains("--connections"), !panel,
            let first = data.activity?.connections(on: data.live).first {
             try click(NSPoint(x: surfaceSize.width - 95, y: surfaceSize.height - 235), in: window)
@@ -107,21 +167,24 @@ private enum FlightMapRenderTest {
         "generatedAt":"2026-11-27T06:00:00Z","online":true,"preferredOriginID":"CN","geoNotice":"使用示例地区。",
         "live":[
             {"id":"web","chain":"普通策略 → 东京","hops":["普通策略","东京"],"entry":{"id":"JP","name":"JP"},"target":{"id":"US","name":"US"},"downloadBytes":20000000,"activeConnections":1,"recent":{"up":2000,"down":1400000}},
-            {"id":"warp","chain":"US-WARP","hops":["US-WARP"],"entry":{"id":"HK","name":"HK"},"exit":{"id":"US","name":"US"},"target":{"id":"DE","name":"DE"},"downloadBytes":10000000,"activeConnections":1,"recent":{"up":4000,"down":800000}},
+            {"id":"warp","chain":"媒体 → US-WARP","hops":["媒体","US-WARP"],"entry":{"id":"HK","name":"HK"},"exit":{"id":"US","name":"US"},"target":{"id":"US","name":"US"},"downloadBytes":10000000,"activeConnections":4,"recent":{"up":4000,"down":800000}},
             {"id":"direct","chain":"DIRECT","hops":["DIRECT"],"target":{"id":"SG","name":"SG"},"downloadBytes":40000,"activeConnections":1,"recent":{"up":0,"down":0}}
         ],
         "activity":{
             "since":"2026-11-27T05:55:00Z","intervalSeconds":1,"coreMeter":true,
-            "total":{"active":3,"observed":{"up":140000,"down":30040000},"recent":{"up":6000,"down":2200000}},
+            "total":{"active":6,"observed":{"up":140000,"down":30040000},"recent":{"up":6000,"down":2200000}},
             "links":[
-                {"name":"US-WARP","managed":true,"active":1,"observed":{"up":40000,"down":10000000},"recent":{"up":4000,"down":800000}},
+                {"name":"US-WARP","managed":true,"active":4,"observed":{"up":40000,"down":10000000},"recent":{"up":4000,"down":800000}},
                 {"name":"DIRECT","active":1,"observed":{"up":0,"down":40000},"recent":{"up":0,"down":0}},
                 {"name":"普通策略","active":1,"observed":{"up":100000,"down":20000000},"recent":{"up":2000,"down":1400000}},
                 {"name":"东京","active":1,"observed":{"up":100000,"down":20000000},"recent":{"up":2000,"down":1400000}}
             ],
             "connections":[
                 {"id":"1","routeID":"web","destination":"docs.example:443","network":"TCP","process":"Safari","rule":"RuleSet","bytes":{"up":100000,"down":20000000},"recent":{"up":2000,"down":1400000}},
-                {"id":"2","routeID":"warp","destination":"video.example:443","network":"UDP","bytes":{"up":40000,"down":10000000},"recent":{"up":4000,"down":800000}},
+                {"id":"2","routeID":"warp","destination":"video.example:443","network":"UDP","rule":"GeoSite","ruleGroup":"video","bytes":{"up":20000,"down":5000000},"recent":{"up":2000,"down":380000}},
+                {"id":"4","routeID":"warp","destination":"video.example:443","network":"TCP","rule":"GeoSite","ruleGroup":"video","bytes":{"up":10000,"down":2600000},"recent":{"up":900,"down":200000}},
+                {"id":"5","routeID":"warp","destination":"media.example:443","network":"TCP","rule":"GeoSite","ruleGroup":"video","bytes":{"up":6200,"down":1700000},"recent":{"up":800,"down":155000}},
+                {"id":"6","routeID":"warp","destination":"cdn.example:443","network":"TCP","rule":"RuleSet","ruleGroup":"media","bytes":{"up":3800,"down":700000},"recent":{"up":300,"down":65000}},
                 {"id":"3","routeID":"direct","destination":"mirror.example:443","network":"TCP","bytes":{"up":0,"down":40000},"recent":{"up":0,"down":0}}
             ]
         }

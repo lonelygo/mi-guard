@@ -7,15 +7,16 @@ import (
 )
 
 // TrafficConnection projects only fields used by the local map and its
-// optional foreground inspector. Process paths and rule payloads are omitted.
+// optional foreground inspector.
 type TrafficConnection struct {
-	ID       string    `json:"id"`
-	Start    time.Time `json:"start"`
-	Chains   []string  `json:"chains"`
-	Upload   int64     `json:"upload"`
-	Download int64     `json:"download"`
-	Rule     string    `json:"rule"`
-	Metadata struct {
+	ID          string    `json:"id"`
+	Start       time.Time `json:"start"`
+	Chains      []string  `json:"chains"`
+	Upload      int64     `json:"upload"`
+	Download    int64     `json:"download"`
+	Rule        string    `json:"rule"`
+	RulePayload string    `json:"rulePayload"`
+	Metadata    struct {
 		Host            string    `json:"host"`
 		Port            routePort `json:"destinationPort"`
 		Network         string    `json:"network"`

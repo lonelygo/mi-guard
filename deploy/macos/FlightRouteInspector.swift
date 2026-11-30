@@ -1,0 +1,105 @@
+import SwiftUI
+
+private struct FlightGlass: ViewModifier {
+    let radius: CGFloat
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+        content
+            .background {
+                if reduceTransparency {
+                    shape.fill(Color(nsColor: .controlBackgroundColor))
+                } else {
+                    shape.fill(.thinMaterial).opacity(0.91)
+                }
+            }
+            .overlay(shape.strokeBorder(Color.primary.opacity(0.15), lineWidth: 0.65).allowsHitTesting(false))
+            .shadow(color: .black.opacity(0.16), radius: 7, y: 2)
+    }
+}
+
+extension View {
+    func flightGlass(_ radius: CGFloat) -> some View { modifier(FlightGlass(radius: radius)) }
+}
+
+struct FlightFocusOverlay: View {
+    let route: FlightRoute
+    let detail: FlightFocusDetail?
+    let interval: Double?
+    let live: Bool
+    let point: CGPoint?
+    let available: CGSize
+    let top: CGFloat
+    let trailing: CGFloat
+    let close: (() -> Void)?
+
+    var body: some View {
+        let width = min(350, max(160, available.width - trailing - 24))
+        let ceiling = max(90, available.height - top - 18)
+        let anchor = point ?? CGPoint(x: trailing > 0 ? available.width - trailing : available.width * 0.5,
+                                      y: available.height - 12)
+        let left = anchor.x + width + 26 <= available.width - trailing ? anchor.x + 17 : anchor.x - width - 17
+        let x = max(12, min(left, available.width - trailing - width - 12))
+        return Color.clear.frame(width: available.width, height: available.height)
+            .allowsHitTesting(false)
+            .overlay(alignment: .topLeading) {
+                card(width: width, ceiling: ceiling)
+                    .alignmentGuide(.leading) { _ in -x }
+                    .alignmentGuide(.top) { size in
+                        -min(max(top + 2, anchor.y + 12), max(4, available.height - size.height - 12))
+                    }
+            }
+    }
+
+    private func card(width: CGFloat, ceiling: CGFloat) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .top, spacing: 8) {
+                Text(route.mapTitle).font(.callout.weight(.semibold)).lineLimit(2)
+                Spacer(minLength: 2)
+                if let close {
+                    Button(action: close) { Image(systemName: "xmark").frame(width: 17, height: 17) }
+                        .buttonStyle(.plain).keyboardShortcut(.cancelAction).accessibilityLabel("收起线路详情")
+                }
+            }
+            if let rules = detail?.rules, !rules.isEmpty {
+                Text(verbatim: rules.prefix(2).joined(separator: "  /  ") + (rules.count > 2 ? "  +\(rules.count - 2)" : ""))
+                    .font(.caption).foregroundColor(.secondary).lineLimit(1).help(rules.joined(separator: "、"))
+            }
+            if let interval {
+                HStack(spacing: 18) {
+                    Text("↓ \(FlightMapFormat.rate(route.recent?.down ?? 0, seconds: interval))")
+                    Text("↑ \(FlightMapFormat.rate(route.recent?.up ?? 0, seconds: interval))")
+                }.font(.system(.body, design: .rounded).weight(.semibold)).monospacedDigit()
+            }
+            Text("\(route.activeConnections) 条\(live ? "活跃连接" : "观测")  ·  累计 \(FlightMapFormat.bytes(route.bytes))")
+                .font(.caption.monospacedDigit()).foregroundColor(.secondary)
+            if let hosts = detail?.hosts, !hosts.isEmpty, let interval, ceiling >= 160 {
+                Divider()
+                HStack {
+                    Text("活跃目标")
+                    Spacer()
+                    Text("合计速率")
+                }.font(.caption2.weight(.medium)).foregroundColor(.secondary)
+                ForEach(hosts.prefix(ceiling < 235 ? 1 : 3)) { host in
+                    HStack(alignment: .top, spacing: 8) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(verbatim: host.id).font(.callout).lineLimit(1).truncationMode(.middle)
+                            let network = host.busiest.network ?? ""
+                            Text(verbatim: host.count == 1 ? network : "\(host.count) 条 · 最快 \(network) \(FlightMapFormat.rate(host.busiest.recent.total, seconds: interval))")
+                                .font(.caption2).foregroundColor(.secondary)
+                        }
+                        Spacer(minLength: 4)
+                        Text(FlightMapFormat.rate(host.recent.total, seconds: interval))
+                            .font(.caption.monospacedDigit()).lineLimit(1)
+                    }
+                }
+            }
+        }
+        .padding(13).frame(width: width, alignment: .leading)
+        .fixedSize(horizontal: false, vertical: true)
+        .flightGlass(12)
+        .accessibilityElement(children: .contain).accessibilityLabel("线路详情")
+        .allowsHitTesting(close != nil)
+    }
+}
