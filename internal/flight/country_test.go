@@ -436,7 +436,7 @@ func mmdbPointerSized(offset, size int) []byte {
 }
 
 func TestDiscoverCountryReturnsNilForUnavailableDatabase(t *testing.T) {
-	if db := discoverCountry(filepath.Join(t.TempDir(), "missing.mmdb"), ""); db != nil {
+	if db := discoverCountry(filepath.Join(t.TempDir(), "missing.mmdb"), "", ""); db != nil {
 		db.close()
 		t.Fatal("missing explicit database was discovered")
 	}

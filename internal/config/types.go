@@ -82,9 +82,11 @@ type History struct {
 	SamplesPerNode int    `yaml:"samples_per_node"`
 }
 type FlightMap struct {
-	RecordHistory bool              `yaml:"record_history"`
-	CountryDB     string            `yaml:"country_database"`
-	RouteRegions  map[string]string `yaml:"route_regions"`
+	RecordHistory bool   `yaml:"record_history"`
+	CountryDB     string `yaml:"country_database"`
+	// Second location for a relative country_database, beside the Mihomo config.
+	CoreRelativeCountryDB string            `yaml:"-"`
+	RouteRegions          map[string]string `yaml:"route_regions"`
 }
 type Notifications struct {
 	Enabled bool   `yaml:"enabled"`

@@ -6,6 +6,9 @@ private enum FlightMapRenderTest {
     @MainActor static func main() throws {
         var arguments = Array(CommandLine.arguments.dropFirst())
         var preview = Data(previewDocument.utf8)
+        if arguments.contains("--missing-geo") {
+            preview = Data(missingGeoDocument.utf8)
+        }
         if let index = arguments.firstIndex(of: "--snapshot") {
             guard arguments.indices.contains(index + 1), !arguments[index + 1].hasPrefix("--") else { throw RenderError.failed }
             let path = arguments[index + 1]
@@ -20,6 +23,13 @@ private enum FlightMapRenderTest {
         let contentSize = compact ? CGSize(width: 680, height: 430) : CGSize(width: 1080, height: 680)
         let surfaceSize = CGSize(width: contentSize.width + 40, height: contentSize.height + 40)
         let data = try FlightMapData.decodeLine(preview)
+        if arguments.contains("--missing-geo") {
+            let origin = data.origin(selectedID: nil)
+            let state = FlightMapEmptyState.resolve(routes: data.live, origin: origin, showTargets: true,
+                                                    live: true, online: data.online, geoNotice: data.geoNotice)
+            precondition(state?.title == "缺少线路地区")
+            precondition(state?.detail.contains("指定的国家地区数据库无法读取") == true)
+        }
         var pickedRoute: String?
         let content: AnyView
         if panel {
@@ -114,6 +124,26 @@ private enum FlightMapRenderTest {
                 {"id":"2","routeID":"warp","destination":"video.example:443","network":"UDP","bytes":{"up":40000,"down":10000000},"recent":{"up":4000,"down":800000}},
                 {"id":"3","routeID":"direct","destination":"mirror.example:443","network":"TCP","bytes":{"up":0,"down":40000},"recent":{"up":0,"down":0}}
             ]
+        }
+    }
+    """#
+
+    private static let missingGeoDocument = #"""
+    {
+        "generatedAt":"2026-11-30T03:25:37Z","online":true,"preferredOriginID":"CN",
+        "geoNotice":"指定的国家地区数据库无法读取。仍显示内核报告和手动配置的地区。",
+        "live":[
+            {"id":"unknown","chain":"WARP-US → RL 美国-US2","hops":["WARP-US","RL 美国-US2"],
+             "uploadBytes":17364418560,"downloadBytes":5100273664,"activeConnections":119,
+             "recent":{"up":403456,"down":95232}}
+        ],
+        "activity":{
+            "since":"2026-11-30T03:24:00Z","intervalSeconds":1,"coreMeter":true,
+            "total":{"active":119,"observed":{"up":2831155,"down":1992294},
+                     "recent":{"up":403456,"down":95232}},
+            "links":[{"name":"WARP-US","managed":true,"active":119,
+                      "observed":{"up":2831155,"down":1992294},"recent":{"up":403456,"down":95232}}],
+            "connections":[]
         }
     }
     """#

@@ -168,7 +168,9 @@ daemon 的完整扫描、快筛和复测固定单流。以完整扫描为例，1
 - **飞行地图**在前台约每秒读取一次 Mihomo 的活跃连接。默认显示全部线路，包含直连、普通策略组和链式代理。「关注线路」可选择纳管链，也可选择本次出现的任一策略组或节点。地图和连接列表随选择联动。有传输的航段按最近一个采样间隔的流量显示粗细，光点沿上传或下载方向移动。底图和地区锚点随 App 离线提供。[Mihomo 连接接口](https://github.com/MetaCubeX/mihomo/blob/v1.19.34/hub/route/connections.go) · [Natural Earth 地图数据](https://www.naturalearthdata.com/about/terms-of-use/)
 - **通知记录**保存最近 200 条扫描和换线通知。点击系统横幅会在 App 内展开该条原文。带有关联决策的换线通知可以继续打开当次选线详情。升级时，仍在通知中心的旧消息也可导入。
 
-点「连接」可查看目标域名或 IP、端口、协议、内核提供的进程名、命中规则类型、实际策略链和传输量。支持按目标、进程或链路搜索，点选一行会在地图上定位其路线。地图优先采用内核报告的目标地区。Mihomo 配置目录中的 `Country.mmdb` 或 `geoip.metadb` 可在本机补全地区。坐标为地区锚点，缺少位置的连接仍可查看。
+点「连接」可查看目标域名或 IP、端口、协议、内核提供的进程名、命中规则类型、实际策略链和传输量。支持按目标、进程或线路搜索，点选一行会在地图上定位其路线。地图优先采用内核报告的目标地区，并用本机的地区库定位连接中的公网 IP。地区落点表示数据库记录的国家或地区；同一地区的两端合并为一个落点。
+
+将 `flight_map.country_database` 留空即可自动查找 Mihomo 配置目录中的 `Country.mmdb`、`geoip.metadb`、`geoip.db`、`GeoLite2-Country.mmdb` 和 `geoip.dat`。填写 `country.mmdb` 等相对路径时，先查 guard 配置目录，再查 Mihomo 配置目录。已指定的库优先；当某个 IP 在库中只有运营商标签（例如 `CLOUDFLARE`）时，会继续查本机其他可用地区库。整个过程在本机完成。只有域名、缺少可定位 IP 的连接仍可在列表中查看。
 
 「本次观测」从打开地图后的首次成功采样起计。全部线路优先使用内核上传和下载总计数的增量。选定策略组或节点后，按连接实际经过的完整名称归集，连接关闭后已观测的字节保留到本次观察结束。短连接和关闭前的末段可能漏采，多个前后相接的组也可能承载同一批字节。首次采样及重连后的首帧以「—」表示速率待测。「当前活跃连接累计」显示这些连接自建立以来的字节数。[Mihomo 流量计数](https://github.com/MetaCubeX/mihomo/blob/v1.19.34/tunnel/statistic/manager.go)
 
@@ -177,7 +179,7 @@ daemon 的完整扫描、快筛和复测固定单流。以完整扫描为例，1
 ```yaml
 flight_map:
   record_history: true
-  country_database: ""       # 可指定本机已有的 MMDB 文件
+  country_database: ""       # 自动查找，或指定本机国家地区 MMDB / geoip.dat
   route_regions: {}          # 如 {"dialer-proxy-1": "US"}，使用内核中的准确名称
 ```
 

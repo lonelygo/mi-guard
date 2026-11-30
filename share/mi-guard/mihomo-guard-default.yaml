@@ -65,7 +65,7 @@ history:
 # 地图只在本地定位，不查询外部地理服务。地区不明时保留为未知。
 flight_map:
   record_history: true       # daemon 每 10 秒观察活跃连接，按地区汇总增量。
-  country_database: ""       # 默认在 Mihomo 配置目录查找 Country.mmdb 或 geoip.metadb。
+  country_database: ""       # 自动查找 Mihomo 配置目录中的地区库；也可指定本机 MMDB 或 geoip.dat。
   route_regions: {}          # 可选，如 {"dialer-proxy-1": "US"}，名称与内核完全一致。
 
 notifications:

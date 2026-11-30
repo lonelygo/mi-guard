@@ -9,6 +9,50 @@ private enum FlightMapStyle {
     static let captionBand: CGFloat = 86
 }
 
+struct FlightMapEmptyState: Equatable {
+    let symbol: String
+    let title: String
+    let detail: String
+
+    static func resolve(routes: [FlightRoute], origin: FlightPlace?, showTargets: Bool,
+                        live: Bool, online: Bool, geoNotice: String?) -> FlightMapEmptyState? {
+        if routes.isEmpty {
+            if live, online {
+                return FlightMapEmptyState(symbol: "network.slash", title: "当前没有活跃连接",
+                                           detail: "连接出现后会自动显示实时路线和流量。")
+            }
+            return FlightMapEmptyState(symbol: live ? "antenna.radiowaves.left.and.right" : "map",
+                                       title: live ? "等待线路数据" : "所选时段没有航线观测",
+                                       detail: live ? "正在等待 Mihomo 返回活跃连接。" : "可以切换时间范围查看其他记录。")
+        }
+        guard routes.allSatisfy({ $0.legs(origin: origin, includeTarget: showTargets).isEmpty }) else { return nil }
+        if !showTargets, routes.contains(where: { !$0.legs(origin: origin, includeTarget: true).isEmpty }) {
+            return FlightMapEmptyState(symbol: "eye.slash", title: "目标路线已隐藏",
+                                       detail: "打开“显示目标”即可绘制代理出口到目标地区的路线。")
+        }
+        if !showTargets, origin == nil,
+           routes.contains(where: { $0.target?.coordinate != nil }),
+           routes.allSatisfy({ $0.entry?.coordinate == nil && $0.exit?.coordinate == nil }) {
+            return FlightMapEmptyState(symbol: "eye.slash", title: "显示目标并选择起点",
+                                       detail: "当前只有目标地区可定位。打开“显示目标”并选择示意起点后即可绘制路线。")
+        }
+        if routes.allSatisfy({ !$0.hasKnownGeography }) {
+            let trimmed = geoNotice?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let reason = trimmed.flatMap { $0.isEmpty ? nil : $0 }
+            let fallback = "内核可能只提供了域名，或地区库只有运营商标签。可用 flight_map.route_regions 标注已知线路，或在 flight_map.country_database 中指定其他地区库。"
+            let detail = live ? reason ?? fallback
+                : "这些历史航线保存时没有地区，已有汇总会继续显示地区未知。设置地区数据库或线路地区后，新观测的路线可以定位。"
+            return FlightMapEmptyState(symbol: "mappin.slash", title: "缺少线路地区", detail: detail)
+        }
+        if origin == nil {
+            return FlightMapEmptyState(symbol: "location", title: "选择示意起点",
+                                       detail: "线路已有地区信息，选择地图起点后即可补全第一段路线。")
+        }
+        return FlightMapEmptyState(symbol: "mappin.and.ellipse", title: "已标注单一地区",
+                                   detail: "当前线路只有一个可定位地区，或该地区与示意起点相同。")
+    }
+}
+
 struct FlightMapView: View {
     let data: FlightMapData
     let onSelectRoute: ((String) -> Void)?
@@ -96,10 +140,14 @@ struct FlightMapView: View {
     }
 
     private func map(routes: [FlightRoute], origin: FlightPlace?) -> some View {
-        FlightMapCanvas(routes: routes, origin: origin, showTargets: showTargets, animated: horizon == .live,
+        let emptyState = FlightMapEmptyState.resolve(routes: routes, origin: origin, showTargets: showTargets,
+                                                     live: horizon == .live, online: data.online,
+                                                     geoNotice: data.geoNotice)
+        return FlightMapCanvas(routes: routes, origin: origin, showTargets: showTargets, animated: horizon == .live,
                         metered: horizon == .live && data.activity != nil,
                         selectedRouteID: selectedRouteID,
-                        bottomReserved: selectedRouteID == nil ? 0 : FlightMapStyle.captionBand) { id in
+                        bottomReserved: selectedRouteID == nil ? 0 : FlightMapStyle.captionBand,
+                        emptyState: emptyState) { id in
             select(id)
         }
         .overlay(alignment: .bottom) {
@@ -306,6 +354,7 @@ private struct FlightMapCanvas: View {
     let metered: Bool
     let selectedRouteID: String?
     let bottomReserved: CGFloat
+    let emptyState: FlightMapEmptyState?
     let select: (String) -> Void
 
     @Environment(\.colorScheme) private var colorScheme
@@ -341,10 +390,23 @@ private struct FlightMapCanvas: View {
         }
         .background(Color(nsColor: colorScheme == .dark ? .black : .white))
         .contentShape(Rectangle())
-        .overlay(alignment: .bottomLeading) {
-            if routes.allSatisfy({ $0.legs(origin: origin, includeTarget: showTargets).isEmpty }) {
-                Label(emptyMapMessage, systemImage: "mappin.and.ellipse")
-                    .font(.callout).foregroundColor(.secondary).padding(14)
+        .overlay {
+            if let emptyState {
+                VStack(spacing: 7) {
+                    Image(systemName: emptyState.symbol).font(.title2).foregroundColor(FlightMapStyle.cyan)
+                    Text(emptyState.title).font(.headline)
+                    Text(emptyState.detail)
+                        .font(.callout).foregroundColor(.secondary)
+                        .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(.horizontal, 18).padding(.vertical, 15)
+                .frame(maxWidth: 530)
+                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12))
+                .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color.secondary.opacity(0.2), lineWidth: 0.7))
+                .padding(.horizontal, 26).padding(.bottom, bottomReserved)
+                .allowsHitTesting(false)
+                .accessibilityElement(children: .combine)
+                .accessibilityLabel("\(emptyState.title)。\(emptyState.detail)")
             }
         }
         .overlay(alignment: .topLeading) {
@@ -361,14 +423,6 @@ private struct FlightMapCanvas: View {
                                      selectedRouteID: selectedRouteID, bottomReserved: bottomReserved, select: select))
         .accessibilityElement(children: .contain)
         .accessibilityLabel("网络线路地图")
-    }
-
-    private var emptyMapMessage: String {
-        if routes.isEmpty { return animated ? "等待线路数据" : "暂无航线观测" }
-        if routes.contains(where: \.hasKnownGeography) {
-            return origin == nil ? "已标注已知地区，可选择地图起点" : "单一地区以落点显示"
-        }
-        return "线路地区未知"
     }
 
     private func projectedSize(_ size: CGSize) -> CGSize {

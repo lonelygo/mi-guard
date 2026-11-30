@@ -102,6 +102,9 @@ func LoadGuard(path string) (Config, error) {
 			*p = filepath.Join(home, (*p)[2:])
 		}
 		if !filepath.IsAbs(*p) {
+			if p == &c.FlightMap.CountryDB {
+				c.FlightMap.CoreRelativeCountryDB = filepath.Join(filepath.Dir(c.Mihomo.ConfigPath), *p)
+			}
 			*p = filepath.Join(filepath.Dir(path), *p)
 		}
 		*p, err = filepath.Abs(*p)

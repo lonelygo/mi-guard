@@ -37,7 +37,7 @@ type snapshot map[string]reading
 
 type Monitor struct {
 	core       source
-	country    *CountryDB
+	country    *countrySources
 	names      map[string]string
 	managed    []string
 	explicitDB bool
@@ -53,7 +53,7 @@ func New(c config.Config, core source) *Monitor {
 		}
 	}
 	return &Monitor{
-		core: core, country: discoverCountry(c.FlightMap.CountryDB, c.Mihomo.ConfigPath),
+		core: core, country: discoverCountry(c.FlightMap.CountryDB, c.FlightMap.CoreRelativeCountryDB, c.Mihomo.ConfigPath),
 		names: c.FlightMap.RouteRegions, explicitDB: c.FlightMap.CountryDB != "",
 		geoCache: make(map[netip.Addr]string), managed: managed,
 	}
@@ -328,10 +328,12 @@ func (m *Monitor) projectFrame(now time.Time, raw mihomo.TrafficSnapshot, err er
 	f := Frame{GeneratedAt: now, Live: []liveRow{}, Buckets: []pastRow{}}
 	if m.country == nil {
 		if m.explicitDB {
-			f.GeoNotice = "指定的国家地区数据库无法读取。仍显示内核报告和手动配置的地区。"
+			f.GeoNotice = "指定的地区库无法读取，Mihomo 配置目录中也没有可用的地区库。请在 flight_map.country_database 中填写本机国家地区库的完整路径。"
 		} else {
-			f.GeoNotice = "当前使用内核报告和手动配置的地区。可指定本机 Country.mmdb 补全 IP 所在地区。"
+			f.GeoNotice = "Mihomo 配置目录中没有可用的国家地区库。可在 flight_map.country_database 填写本机国家地区库的完整路径。"
 		}
+	} else if m.country.configuredUnavailable {
+		f.GeoNotice = "指定的地区库无法读取，已改用 Mihomo 配置目录中的地区库。可检查 flight_map.country_database 的路径。"
 	}
 	if err != nil {
 		f.LiveError = "暂时无法读取 Mihomo 的活跃连接。历史航线仍可查看。"

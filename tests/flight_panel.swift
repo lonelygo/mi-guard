@@ -6,6 +6,7 @@ private enum FlightPanelTests {
         testDecoder()
         testCommand()
         testController()
+        testMapEmptyStates()
         print("Flight panel tests passed")
     }
 
@@ -75,6 +76,50 @@ private enum FlightPanelTests {
         precondition(launcher.configs.last == configB.standardizedFileURL)
         controller.setVisible(false)
         precondition(launcher.processes.last?.stops == 1)
+    }
+
+    private static func testMapEmptyStates() {
+        let cn = FlightPlace(id: "CN", name: "CN", countryCode: "CN", latitude: nil, longitude: nil)
+        let us = FlightPlace(id: "US", name: "US", countryCode: "US", latitude: nil, longitude: nil)
+        let sameCountry = FlightRoute(id: "same", chain: "DIRECT", target: cn, activeConnections: 1)
+        let foreign = FlightRoute(id: "foreign", chain: "DIRECT", target: us, activeConnections: 1)
+        let unknown = FlightRoute(id: "unknown", chain: "WARP-US", activeConnections: 1)
+
+        let single = FlightMapEmptyState.resolve(routes: [sameCountry], origin: cn, showTargets: true,
+                                                 live: true, online: true, geoNotice: nil)
+        precondition(single?.title == "已标注单一地区")
+        precondition(FlightMapEmptyState.resolve(routes: [foreign], origin: cn, showTargets: true,
+                                                 live: true, online: true, geoNotice: nil) == nil)
+
+        let hidden = FlightMapEmptyState.resolve(routes: [foreign], origin: cn, showTargets: false,
+                                                 live: true, online: true, geoNotice: nil)
+        precondition(hidden?.title == "目标路线已隐藏")
+        let hiddenWithoutOrigin = FlightMapEmptyState.resolve(routes: [foreign], origin: nil, showTargets: false,
+                                                              live: true, online: true, geoNotice: nil)
+        precondition(hiddenWithoutOrigin?.title == "显示目标并选择起点")
+        let knownWithoutOrigin = FlightMapEmptyState.resolve(
+            routes: [FlightRoute(id: "proxy", chain: "Proxy", entry: us, activeConnections: 1)],
+            origin: nil, showTargets: true, live: true, online: true, geoNotice: nil)
+        precondition(knownWithoutOrigin?.title == "选择示意起点")
+
+        let missing = FlightMapEmptyState.resolve(routes: [unknown], origin: nil, showTargets: true,
+                                                  live: true, online: true, geoNotice: nil)
+        precondition(missing?.title == "缺少线路地区")
+        precondition(missing?.detail.contains("flight_map.country_database") == true)
+        precondition(missing?.detail.contains("flight_map.route_regions") == true)
+        let notice = FlightMapEmptyState.resolve(routes: [unknown], origin: nil, showTargets: true,
+                                                 live: true, online: true, geoNotice: "数据库路径无效，请检查设置。")
+        precondition(notice?.detail == "数据库路径无效，请检查设置。")
+
+        let historical = FlightMapEmptyState.resolve(routes: [unknown], origin: nil, showTargets: true,
+                                                     live: false, online: true, geoNotice: "当前状态不应进入历史提示")
+        precondition(historical?.detail.contains("已有汇总会继续显示地区未知") == true)
+        precondition(historical?.detail.contains("新观测的路线可以定位") == true)
+        precondition(historical?.detail.contains("当前状态不应进入历史提示") == false)
+
+        let empty = FlightMapEmptyState.resolve(routes: [], origin: cn, showTargets: true,
+                                                live: true, online: true, geoNotice: nil)
+        precondition(empty?.title == "当前没有活跃连接")
     }
 
     private static func drainMainQueue() {

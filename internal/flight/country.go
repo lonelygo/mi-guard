@@ -5,7 +5,6 @@ import (
 	"errors"
 	"net/netip"
 	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"unicode/utf8"
@@ -81,23 +80,6 @@ func (d *CountryDB) close() {
 	}
 }
 
-func discoverCountry(explicit, core string) *CountryDB {
-	var paths []string
-	if explicit != "" {
-		paths = []string{explicit}
-	} else {
-		for _, name := range []string{"country.mmdb", "Country.mmdb", "geoip.metadb", "GeoLite2-Country.mmdb"} {
-			paths = append(paths, filepath.Join(filepath.Dir(core), name))
-		}
-	}
-	for _, p := range paths {
-		if db, err := openCountry(p); err == nil {
-			return db
-		}
-	}
-	return nil
-}
-
 func (d *CountryDB) at(i int) (byte, bool) {
 	if i < 0 || i >= d.size {
 		return 0, false
@@ -143,6 +125,11 @@ func (d *CountryDB) child(node, side int) (int, bool) {
 
 var benchmarkPrefix = netip.MustParsePrefix("198.18.0.0/15")
 
+func publicGeoAddr(addr netip.Addr) bool {
+	addr = addr.Unmap()
+	return addr.IsGlobalUnicast() && !addr.IsPrivate() && !benchmarkPrefix.Contains(addr)
+}
+
 func (d *CountryDB) number(p, n int) (int, bool) {
 	v := 0
 	for i := 0; i < n; i++ {
@@ -156,16 +143,10 @@ func (d *CountryDB) number(p, n int) (int, bool) {
 }
 
 func (d *CountryDB) country(addr netip.Addr) string {
-	if d == nil || !addr.IsValid() {
+	if d == nil || !publicGeoAddr(addr) {
 		return ""
 	}
 	addr = addr.Unmap()
-	if !addr.IsGlobalUnicast() || addr.IsPrivate() {
-		return ""
-	}
-	if addr.Is4() && benchmarkPrefix.Contains(addr) {
-		return ""
-	}
 	var ip []byte
 	if addr.Is4() {
 		v := addr.As4()
