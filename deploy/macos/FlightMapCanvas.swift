@@ -43,9 +43,9 @@ struct FlightMapCanvas: View {
                 }
                 if scene.hasMovingTraffic && !reduceMotion && windowActivity != .inactive {
                     TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { _ in
+                        let now = ProcessInfo.processInfo.systemUptime
                         Canvas { context, _ in
                             context.clip(to: Path(scene.rect))
-                            let now = ProcessInfo.processInfo.systemUptime
                             for route in scene.drawings where route.weight > 0 && (focusedRouteID == nil || route.id == focusedRouteID) {
                                 for (i, leg) in route.legs.enumerated() {
                                     let tint = color(leg.kind)
