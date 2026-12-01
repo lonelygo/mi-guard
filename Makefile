@@ -53,6 +53,10 @@ test-macos-dashboard: cli
 	"$(BUILD_DIR)/flight-evidence-tests"
 	xcrun swiftc -warnings-as-errors $(SWIFT_FLAGS) deploy/macos/Flight*.swift tests/flight_evidence_render.swift -o "$(BUILD_DIR)/flight-evidence-render-tests"
 	"$(BUILD_DIR)/flight-evidence-render-tests"
+	xcrun swiftc -warnings-as-errors $(SWIFT_FLAGS) deploy/macos/Flight*.swift tests/flight_action.swift -o "$(BUILD_DIR)/flight-action-tests"
+	"$(BUILD_DIR)/flight-action-tests"
+	xcrun swiftc -warnings-as-errors $(SWIFT_FLAGS) deploy/macos/Flight*.swift tests/flight_action_render.swift -o "$(BUILD_DIR)/flight-action-render-tests"
+	"$(BUILD_DIR)/flight-action-render-tests"
 	xcrun swiftc -warnings-as-errors $(SWIFT_FLAGS) deploy/macos/FlightMapData.swift deploy/macos/FlightMapGeometry.swift deploy/macos/FlightMapInteraction.swift deploy/macos/FlightMapRoles.swift deploy/macos/FlightMapScene.swift deploy/macos/FlightNaturalEarth.swift deploy/macos/FlightViewport.swift tests/flight_viewport.swift -o "$(BUILD_DIR)/flight-viewport-tests"
 	"$(BUILD_DIR)/flight-viewport-tests"
 

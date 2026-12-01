@@ -48,10 +48,13 @@ struct FlightPinnedEvidence: View {
     let source: FlightEvidenceSource
     let horizon: FlightHorizon
     let fullActivity: FlightActivity?
+    let evidenceRefreshRevision: Int
+    let requestAction: ((String) -> Void)?
 
     @SwiftUI.StateObject private var controller = FlightEvidenceController()
     @SwiftUI.State private var selectedGroup: String?
     @SwiftUI.State private var decisionsExpanded = false
+    @SwiftUI.State private var selectedActionGroup: String?
 
     private var baseRequest: FlightEvidenceRequest {
         FlightEvidenceRequest(source: source, horizon: horizon, group: nil)
@@ -81,6 +84,19 @@ struct FlightPinnedEvidence: View {
         return Array(Set(values)).sorted { $0.localizedStandardCompare($1) == .orderedAscending }
     }
 
+    private var actionCandidates: [String] {
+        baseContext.map { FlightActionAttribution.candidates(route: route, context: $0) } ?? []
+    }
+
+    private var actionGroup: String? {
+        if let selectedActionGroup, actionCandidates.contains(selectedActionGroup) { return selectedActionGroup }
+        return actionCandidates.count == 1 ? actionCandidates[0] : nil
+    }
+
+    private var actionsAvailable: Bool {
+        FlightActionAvailability.isAvailable(horizon: horizon, interval: interval, fullActivity: fullActivity)
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 9) {
             targets
@@ -94,6 +110,12 @@ struct FlightPinnedEvidence: View {
         .onChange(of: route.id) { _ in resetRequest() }
         .onChange(of: horizon) { _ in resetRequest() }
         .onChange(of: source) { _ in resetRequest() }
+        .onChange(of: evidenceRefreshRevision) { _ in refreshEvidence() }
+        .onChange(of: actionsAvailable) { available in
+            if !available {
+                selectedActionGroup = nil
+            }
+        }
     }
 
     @ViewBuilder private var targets: some View {
@@ -166,10 +188,39 @@ struct FlightPinnedEvidence: View {
                     .font(.caption).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             missingEvidence(relevantMissing(baseContext, group: group))
+            if actionsAvailable, requestAction != nil { actionControls }
         }
         if let error = controller.error {
             Label(error, systemImage: "exclamationmark.triangle")
                 .font(.caption).foregroundColor(.orange).fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    @ViewBuilder private var actionControls: some View {
+        Divider()
+        VStack(alignment: .leading, spacing: 7) {
+            Text("线路操作").font(.caption.weight(.semibold))
+            if actionCandidates.count > 1 {
+                Picker("操作目标", selection: Binding(get: { selectedActionGroup ?? "" },
+                                                     set: { selectedActionGroup = $0.isEmpty ? nil : $0 })) {
+                    Text("请选择当前路径中的组…").tag("")
+                    ForEach(actionCandidates, id: \.self) { Text(verbatim: $0).tag($0) }
+                }
+                .labelsHidden().accessibilityLabel("选择线路操作目标")
+            } else if let only = actionCandidates.first {
+                evidenceHeader("操作目标", value: only)
+            }
+            if actionCandidates.isEmpty {
+                Text("当前 fresh 实时路径没有可由帮助程序验证的操作组。")
+                    .font(.caption).foregroundColor(.secondary)
+            } else {
+                Button("打开测速与切换计划…") {
+                    if let actionGroup { requestAction?(actionGroup) }
+                }
+                    .disabled(actionGroup == nil)
+            }
+            Text("这里只先展示预算与目标预览；选择节点后仍需再次确认，绝不自动应用。")
+                .font(.caption2).foregroundColor(.secondary)
         }
     }
 
@@ -189,15 +240,19 @@ struct FlightPinnedEvidence: View {
     @ViewBuilder private func trafficFacts(group: String) -> some View {
         if horizon == .live, let interval, interval > 0, let fullActivity {
             let managed = baseContext?.managedRoutes.first { $0.group == group }
-            let aliases = Set([group, managed?.chain].compactMap { $0 })
-            let whole = fullActivity.links.first { $0.name.map(aliases.contains) == true }
+            let front = fullActivity.links.first { $0.name == group && ($0.active > 0 || $0.recent.total > 0) }
+            let chain = managed?.chain.flatMap { alias in
+                fullActivity.links.first { $0.name == alias && ($0.active > 0 || $0.recent.total > 0) }
+            }
+            let whole = front ?? chain
+            let wholeTitle = front != nil ? "前置组总下载" : "链路总下载"
             let matched = fullActivity.connections.filter {
                 $0.routeID == route.id && $0.isBusinessMatch
             }
             let matchDown = matched.reduce(Int64(0)) { FlightMapData.addBytes($0, $1.recent.down) }
             VStack(alignment: .leading, spacing: 3) {
                 if automaticGroups.contains(group), let whole {
-                    evidenceHeader("前置组总下载", value: FlightMapFormat.rate(whole.recent.down, seconds: interval))
+                    evidenceHeader(wholeTitle, value: FlightMapFormat.rate(whole.recent.down, seconds: interval))
                     evidenceHeader("本线路兜底下载",
                                    value: matched.isEmpty ? "无样本" : FlightMapFormat.rate(matchDown, seconds: interval))
                 } else if automaticGroups.contains(group) {
@@ -361,6 +416,7 @@ struct FlightPinnedEvidence: View {
         controller.cancel()
         selectedGroup = nil
         decisionsExpanded = false
+        selectedActionGroup = nil
         DispatchQueue.main.async { requestEvidence() }
     }
 
@@ -406,6 +462,7 @@ private enum FlightEvidenceFormat {
     static func trigger(_ value: String) -> String {
         switch value {
         case "manualBench": return "手动测速 (manualBench)"
+        case "manualSelect": return "手动指定节点"
         case "hardFailure": return "链路故障恢复 (hardFailure)"
         case "slowConfirmation": return "持续降速确认 (slowConfirmation)"
         case "scheduledSweep": return "定时完整扫描 (scheduledSweep)"

@@ -84,6 +84,8 @@ struct FlightMapView: View {
     @SwiftUI.State private var focusedHop: String?
     @SwiftUI.State private var choosingOrigin = false
     @SwiftUI.State private var matchOnly = false
+    @SwiftUI.State private var actionPresentation: FlightActionPresentation?
+    @SwiftUI.State private var evidenceRefreshRevision = 0
     @StateObject private var auditCache = FlightAuditCache()
     @FocusState private var rankingFocused: Bool
     @SwiftUI.State private var viewport = FlightViewport()
@@ -123,6 +125,16 @@ struct FlightMapView: View {
             if open { rankingExpanded = false; pinnedID = nil }
         }
         .onDisappear { resetFocus(); auditCache.clear() }
+        .sheet(item: $actionPresentation) { presentation in
+            FlightActionSheet(
+                source: presentation.source,
+                group: presentation.group,
+                canStartNewActions: presentation.canStart(currentSource: evidenceSource, horizon: horizon,
+                                                            sampleFresh: sampleFresh,
+                                                            liveRouteIDs: Set(data.live.map(\.id))),
+                onComplete: { evidenceRefreshRevision += 1 }
+            )
+        }
     }
 
     private func controls(origin: FlightPlace?) -> some View {
@@ -230,7 +242,10 @@ struct FlightMapView: View {
                                    live: live, point: rankingExpanded ? nil : hoverPoint,
                                    available: size, top: railTop, trailing: rankingExpanded ? rankWidth + 22 : 0,
                                    close: pinnedID == nil ? nil : { resetFocus() },
-                                   evidenceSource: evidenceSource, horizon: horizon, fullActivity: live && sampleFresh ? data.activity : nil)
+                                   evidenceSource: evidenceSource, horizon: horizon,
+                                   fullActivity: live && sampleFresh ? data.activity : nil,
+                                   evidenceRefreshRevision: evidenceRefreshRevision,
+                                   requestAction: { group in presentAction(group: group, routeID: subject.id) })
             } else if let selected, !rankingExpanded {
                 FlightRouteCaption(route: selected, live: live, interval: interval)
                     .padding(.horizontal, 18).padding(.bottom, 12)
@@ -325,6 +340,12 @@ struct FlightMapView: View {
         selectedRouteID = id
         pinnedID = id
         onSelectRoute?(id)
+    }
+
+    private func presentAction(group: String, routeID: String) {
+        guard let evidenceSource, horizon == .live, sampleFresh,
+              data.live.contains(where: { $0.id == routeID }), pinnedID == routeID else { return }
+        actionPresentation = FlightActionPresentation(source: evidenceSource, group: group, routeID: routeID)
     }
 
     private func resetFocus() {

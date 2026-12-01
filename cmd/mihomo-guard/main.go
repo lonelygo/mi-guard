@@ -39,6 +39,7 @@ const usage = `mihomo-guard <command> [-c guard.yaml]
   status        Show current groups and accounted usage (--probe for fresh checks)
   history       Print recorded usage, samples, selections and decisions (--decision ID for one event)
   map-context   Print read-only map routing, managed-route evidence and decision history as JSON
+  map-action    Preview or execute an exact map action as JSON/NDJSON
   flights       Show regional live connections and observed traffic history (--watch to follow)
   bench         Measure managed groups, or use -g GROUP, --node NAME, -f REGEXP
                 --source FILE|URL measures an ad-hoc provider using the installed core
@@ -161,6 +162,7 @@ func run(ctx context.Context, args []string) error {
 	var watch, connections bool
 	var decisionID string
 	var mapRange, mapGroup string
+	var mapAction mapActionOptions
 	switch cmd {
 	case "bench":
 		fs.Int64Var(&opt.bytes, "bytes", 0, "total download bytes per node, shared across streams (overrides the per-stream cap)")
@@ -183,6 +185,12 @@ func run(ctx context.Context, args []string) error {
 	case "map-context":
 		fs.StringVar(&mapRange, "range", "live", "evidence range: live, day, week or month")
 		fs.StringVar(&mapGroup, "group", "", "exact configured managed group (optional)")
+	case "map-action":
+		fs.StringVar(&mapAction.op, "op", "plan", "operation: plan, quick, bench or select")
+		fs.StringVar(&mapAction.group, "g", "", "exact live selector or configured chain alias")
+		fs.StringVar(&mapAction.group, "group", "", "exact live selector or configured chain alias")
+		fs.StringVar(&mapAction.node, "node", "", "exact physical node (required for quick and select; optional for bench)")
+		fs.StringVar(&mapAction.token, "token", "", "preview token returned by --op plan")
 	case "init", "check", "daemon", "notify-setup":
 	default:
 		return fmt.Errorf("unknown command %q\n%s", cmd, usage)
@@ -210,6 +218,9 @@ func run(ctx context.Context, args []string) error {
 	}
 	if cmd == "map-context" {
 		return writeMapContext(ctx, os.Stdout, path, mapRange, mapGroup, time.Now())
+	}
+	if cmd == "map-action" {
+		return runMapAction(ctx, os.Stdout, path, mapAction)
 	}
 	c, err := config.Load(path)
 	if err != nil {

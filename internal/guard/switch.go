@@ -333,6 +333,8 @@ func (r *Runner) notifySwitch(group config.Group, oldNode string, result model.S
 	}
 	reason := "测速选择"
 	switch trigger {
+	case "manualSelect":
+		reason = "手动选择"
 	case "slowConfirmation":
 		reason = "持续降速确认"
 	case "hardFailure":

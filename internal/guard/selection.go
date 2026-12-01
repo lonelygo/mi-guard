@@ -13,6 +13,7 @@ import (
 )
 
 // SelectionResult describes the primary or its follower in execution order.
+// Action is switched, kept, skipped, or error for an explicit manual action.
 type SelectionResult struct {
 	Group, Before, After, Action, Reason string
 }

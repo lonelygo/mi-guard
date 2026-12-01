@@ -36,11 +36,14 @@ struct FlightFocusOverlay: View {
     let evidenceSource: FlightEvidenceSource?
     let horizon: FlightHorizon
     let fullActivity: FlightActivity?
+    let evidenceRefreshRevision: Int
+    let requestAction: ((String) -> Void)?
 
     init(route: FlightRoute, detail: FlightFocusDetail?, interval: Double?, live: Bool, point: CGPoint?,
          available: CGSize, top: CGFloat, trailing: CGFloat, close: (() -> Void)?,
          evidenceSource: FlightEvidenceSource? = nil, horizon: FlightHorizon = .live,
-         fullActivity: FlightActivity? = nil) {
+         fullActivity: FlightActivity? = nil, evidenceRefreshRevision: Int = 0,
+         requestAction: ((String) -> Void)? = nil) {
         self.route = route
         self.detail = detail
         self.interval = interval
@@ -53,6 +56,8 @@ struct FlightFocusOverlay: View {
         self.evidenceSource = evidenceSource
         self.horizon = horizon
         self.fullActivity = fullActivity
+        self.evidenceRefreshRevision = evidenceRefreshRevision
+        self.requestAction = requestAction
     }
 
     var body: some View {
@@ -135,7 +140,8 @@ struct FlightFocusOverlay: View {
             }
             if close != nil, let evidenceSource {
                 FlightPinnedEvidence(route: route, detail: detail, interval: interval, source: evidenceSource,
-                                     horizon: horizon, fullActivity: fullActivity)
+                                     horizon: horizon, fullActivity: fullActivity,
+                                     evidenceRefreshRevision: evidenceRefreshRevision, requestAction: requestAction)
             } else if close != nil, let hosts = detail?.hosts, !hosts.isEmpty, let interval {
                 Divider()
                 ForEach(hosts.prefix(3)) { host in

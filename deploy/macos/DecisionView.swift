@@ -113,7 +113,7 @@ private struct DecisionDetailCard: View {
                         .font(.callout).foregroundColor(.secondary)
                 }
                 Spacer()
-                if decision.source == "manual" {
+                if decision.source == "manual", decision.trigger != "manualSelect" {
                     Text("手动测速").font(.caption.weight(.medium)).padding(.horizontal, 8).padding(.vertical, 4)
                         .background(Capsule().fill(DashboardStyle.accent.opacity(0.14)))
                 }
@@ -129,17 +129,19 @@ private struct DecisionDetailCard: View {
                 Text(verbatim: "验证路径  \(chain)").font(.callout).foregroundColor(.secondary).textSelection(.enabled)
             }
 
-            HStack(spacing: 15) {
-                if decision.trigger == "hardFailure" {
-                    decisionMetric("恢复策略", "依次验证可用候选")
-                    decisionMetric("带宽分档", "故障恢复不适用")
-                } else {
-                    decisionMetric(decision.action == "skipped" ? "参考容差" : "选优容差",
-                                   decision.nearBestPct.map { "\(DashboardFormat.number($0))%" } ?? "未记录")
-                    decisionMetric("同档门槛", finite(decision.thresholdMbps).map { "\(DashboardFormat.number($0)) Mbps" } ?? "未记录")
+            if decision.trigger != "manualSelect" {
+                HStack(spacing: 15) {
+                    if decision.trigger == "hardFailure" {
+                        decisionMetric("恢复策略", "依次验证可用候选")
+                        decisionMetric("带宽分档", "故障恢复不适用")
+                    } else {
+                        decisionMetric(decision.action == "skipped" ? "参考容差" : "选优容差",
+                                       decision.nearBestPct.map { "\(DashboardFormat.number($0))%" } ?? "未记录")
+                        decisionMetric("同档门槛", finite(decision.thresholdMbps).map { "\(DashboardFormat.number($0)) Mbps" } ?? "未记录")
+                    }
+                    decisionMetric(decision.trigger == "hardFailure" ? "历史带宽下限" : "绝对下限",
+                                   positive(decision.minMbps).map { "\(DashboardFormat.number($0)) Mbps" } ?? "未配置")
                 }
-                decisionMetric(decision.trigger == "hardFailure" ? "历史带宽下限" : "绝对下限",
-                               positive(decision.minMbps).map { "\(DashboardFormat.number($0)) Mbps" } ?? "未配置")
             }
 
             if decision.trigger != "hardFailure", let factor = positive(decision.latencyFactor) {
@@ -157,7 +159,17 @@ private struct DecisionDetailCard: View {
                     .font(.callout).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
             }
 
-            if !decision.evidence.isEmpty {
+            if decision.trigger == "manualSelect" {
+                ForEach(decision.evidence.indices, id: \.self) { index in
+                    let member = decision.evidence[index]
+                    HStack {
+                        Text(verbatim: member.node).font(.callout)
+                        Spacer()
+                        Text(DecisionEvidencePresentation.validationLabel(member, recovery: false) ?? "待验证")
+                            .font(.caption).foregroundColor(.secondary)
+                    }
+                }
+            } else if !decision.evidence.isEmpty {
                 Divider()
                 DashboardDisclosureButton(isExpanded: $evidenceExpanded) {
                     HStack(spacing: 8) {
@@ -451,6 +463,7 @@ private enum DecisionAppearance {
     static func trigger(_ value: String?) -> String {
         switch value {
         case "manualBench": return "手动测速"
+        case "manualSelect": return "手动指定节点"
         case "scheduledSweep": return "完整扫描"
         case "activeCheck": return "在用节点快筛"
         case "slowConfirmation": return "持续降速确认"

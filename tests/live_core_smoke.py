@@ -558,6 +558,8 @@ dns:
   enable: false
 proxies:
   - {{name: Chain, type: http, server: 127.0.0.1, port: {exit_proxy}, dialer-proxy: Managed}}
+  - {{name: Local Alpha, type: http, server: 127.0.0.1, port: {slow}}}
+  - {{name: Local Beta, type: http, server: 127.0.0.1, port: {fast}}}
 proxy-providers:
   synthetic:
     type: file
@@ -567,6 +569,7 @@ proxy-groups:
   - {{name: Mirror, type: select, use: [synthetic], filter: '^Node (Dead|Slow|Fast)$'}}
   - {{name: 'HK/TW', type: select, use: [synthetic], filter: '^(HK Dead|HK Slow|TW Fast)$'}}
   - {{name: Other Region, type: select, use: [synthetic], filter: '^Node Manual$'}}
+  - {{name: Local choices, type: select, proxies: [Local Alpha, Local Beta]}}
   - {{name: '🌐 普通选线', type: select, use: [synthetic], filter: '^Node (Slow|Manual)$'}}
   - {{name: '🧭 自动选线', type: url-test, use: [synthetic], filter: '^Node Manual$', url: 'http://127.0.0.1:1/204', interval: 3600, lazy: true}}
   - {{name: mi-guard-bench, type: select, use: [synthetic]}}
@@ -611,6 +614,7 @@ def write_guard_config(
     history: Path,
     *,
     bench_bytes_per_stream: int | None = SMOKE_SWEEP_BYTES,
+    bench_streams: int = 1,
     monthly_bytes: int = 134217728,
     heartbeat_interval: str = "30s",
     heartbeat_timeout: str = "1s",
@@ -621,7 +625,7 @@ def write_guard_config(
     liveness = f"http://127.0.0.1:{liveness_port or origin_port}"
     # Omitting the new keys reproduces the YAML written by older installations.
     bench_settings = "streams_per_node: 1" if bench_bytes_per_stream is None else (
-        f"bench_streams: 1\n  bench_bytes_per_stream: {bench_bytes_per_stream}"
+        f"bench_streams: {bench_streams}\n  bench_bytes_per_stream: {bench_bytes_per_stream}"
     )
     path.write_text(
         f"""mihomo:
@@ -683,6 +687,90 @@ def assert_names(output: str, *names: str) -> None:
     missing = [name for name in names if name not in output]
     if missing:
         raise AssertionError(f"command output missing {missing}:\n{output}")
+
+
+def check_map_actions(guard: Path, config: Path, port: int, secret: str) -> dict:
+    def request(op, group="Chain", *, node=None, token=None, failure=False):
+        args = [str(guard), "map-action", "-c", str(config), "-g", group, "--op", op]
+        if node is not None:
+            args.extend(["--node", node])
+        if token is not None:
+            args.extend(["--token", token])
+        result = subprocess.run(args, capture_output=True, text=True, env=guard_environment(), timeout=45)
+        events = [json.loads(line) for line in result.stdout.splitlines()]
+        if not events or any(e.get("schema") != "map-action/v1" for e in events):
+            raise AssertionError(f"map-action {op} produced an invalid response: {result.stdout} {result.stderr}")
+        if (result.returncode != 0) != failure:
+            raise AssertionError(f"map-action {op} exit {result.returncode}: {events[-1]}")
+        if op != "plan" and events[-1].get("event") != "result":
+            raise AssertionError(f"map-action {op} did not finish: {events}")
+        return events
+
+    def current():
+        return {name: selection(port, secret, name) for name in ("Managed", "Mirror", "mi-guard-bench")}
+
+    for group in ("Managed", "Mirror"):
+        select_proxy(port, secret, group, "Node Slow")
+    initial = current()
+    before_plan = STATS.count("Origin /download")
+    plan = request("plan")[-1]
+    if (plan["group"], plan["current"], plan["follower"]["group"]) != ("Managed", "Node Slow", "Mirror"):
+        raise AssertionError(f"chain and follower plan did not match live state: {plan}")
+    if plan["groupBytes"] != len(plan["nodes"]) * plan["benchStreams"] * plan["bytesPerStream"]:
+        raise AssertionError(f"group test cap does not match the displayed profile: {plan}")
+    request("plan", group="Manag", failure=True)
+    if current() != initial or STATS.count("Origin /download") != before_plan:
+        raise AssertionError("preview touched a selector or downloaded data")
+    automatic = request("plan", group="🧭 自动选线")[-1]
+    if automatic["selectableNodes"] or not automatic["nodes"]:
+        raise AssertionError("automatic group should offer testing only")
+
+    quick_events = request("quick", node="Node Fast", token=plan["token"])
+    quick = quick_events[-1]["samples"]
+    if len(quick) != 1 or quick[0]["node"] != "Node Fast" or not 0 < quick[0]["bytes"] <= plan["quickBytes"]:
+        raise AssertionError(f"single-node test returned an unexpected measurement: {quick}")
+    if not any(e.get("event") == "progress" for e in quick_events) or current() != initial:
+        raise AssertionError("a quick test lost progress or leaked its selector change")
+
+    # A non-managed selector with one healthy member exercises the full manual profile.
+    group_plan = request("plan", group="Other Region")[-1]
+    group_events = request("bench", group="Other Region", token=group_plan["token"])
+    scanned = group_events[-1]["samples"]
+    if {s["node"] for s in scanned} != set(group_plan["nodes"]) or current() != initial:
+        raise AssertionError(f"group benchmark changed a route or missed a member: {group_events}")
+    if not 0 < sum(s["bytes"] for s in scanned) <= group_plan["groupBytes"]:
+        raise AssertionError("group benchmark exceeded its approved cap")
+
+    plan = request("plan")[-1]
+    select_proxy(port, secret, "Managed", "Node Fast")
+    stale = request("select", node="Node Fast", token=plan["token"], failure=True)[-1]
+    if stale["status"] != "stale" or current()["Mirror"] != "Node Slow":
+        raise AssertionError(f"old preview affected the follower: {stale}")
+    select_proxy(port, secret, "Managed", "Node Slow")
+
+    plan = request("plan")[-1]
+    before_switch = STATS.count("Origin /download")
+    switched = request("select", node="Node Fast", token=plan["token"])[-1]
+    if {s["group"]: s["action"] for s in switched["selections"]} != {"Managed": "switched", "Mirror": "switched"}:
+        raise AssertionError(f"explicit choice did not report both groups: {switched}")
+    if current() != {**initial, "Managed": "Node Fast", "Mirror": "Node Fast"}:
+        raise AssertionError("manual action results did not match actual selectors")
+    plan = request("plan")[-1]
+    held = request("select", node="Node Fast", token=plan["token"])[-1]
+    if held["selections"][0]["action"] != "kept" or STATS.count("Origin /download") != before_switch:
+        raise AssertionError("keeping the selected node downloaded data or lost its result")
+    ledger = json.loads(run_guard(guard, "history", "-c", str(config)))
+    manual = [d for d in ledger["decisions"] if d["trigger"] == "manualSelect"]
+    if not any(d["source"] == "manual" and d["action"] == "switched" and d["after"] == "Node Fast" for d in manual):
+        raise AssertionError("the explicit switch was absent from manual decision history")
+    local_plan = request("plan", group="Local choices")[-1]
+    if local_plan["nodes"] or set(local_plan["selectableNodes"]) != {"Local Alpha", "Local Beta"}:
+        raise AssertionError("manual choices incorrectly depended on speed-test membership")
+    local_result = request("select", group="Local choices", node="Local Beta", token=local_plan["token"])[-1]
+    if local_result["selections"][0]["action"] != "switched" or selection(port, secret, "Local choices") != "Local Beta":
+        raise AssertionError(f"local group selection did not reach the live core: {local_result}")
+    return {"quick_bytes": quick[0]["bytes"], "bench_nodes": len(scanned), "stale": stale["status"],
+            "primary": switched["selections"][0]["after"], "follower": switched["selections"][1]["after"]}
 
 
 def check_live_flights(guard: Path, config: Path, origin: int, listeners: dict[str, int]) -> None:
@@ -1502,6 +1590,13 @@ def exercise(core: Path, guard: Path) -> None:
                     if selection(controller_port, secret, "mi-guard-bench") != "Node Manual":
                         raise AssertionError("recovery daemon changed the test selector")
 
+                    action_config = scratch / "map-actions.yaml"
+                    write_guard_config(
+                        action_config, core, core_config, controller_port, listener_port, secret,
+                        origin.server_address[1], scratch / "map-action-history.json",
+                        bench_streams=4, bench_bytes_per_stream=65536,
+                    )
+                    action_result = check_map_actions(guard, action_config, controller_port, secret)
                     print(
                         json.dumps(
                             {
@@ -1518,6 +1613,7 @@ def exercise(core: Path, guard: Path) -> None:
                                 "recovered": recovered,
                                 "selector_recovered": selector_recovered,
                                 "latency_selection": latency_selection,
+                                "map_actions": action_result,
                                 "sample_count": len(samples),
                                 "proxy_requests": STATS.snapshot(),
                             },
