@@ -51,9 +51,25 @@ struct FlightMapEmptyState: Equatable {
     }
 }
 
+private final class FlightAuditCache: ObservableObject {
+    private var source: FlightMapData?
+    private var filtered: FlightMapData?
+
+    func projection(_ frame: FlightMapData) -> FlightMapData {
+        if source == frame, let filtered { return filtered }
+        let projected = frame.matchAuditProjection()
+        source = frame
+        filtered = projected
+        return projected
+    }
+
+    func clear() { source = nil; filtered = nil }
+}
+
 struct FlightMapView: View {
     let data: FlightMapData
     let sampleFresh: Bool
+    let evidenceSource: FlightEvidenceSource?
     let onSelectRoute: ((String) -> Void)?
 
     @SwiftUI.State private var horizon: FlightHorizon
@@ -67,38 +83,46 @@ struct FlightMapView: View {
     @SwiftUI.State private var showConnections = false
     @SwiftUI.State private var focusedHop: String?
     @SwiftUI.State private var choosingOrigin = false
+    @SwiftUI.State private var matchOnly = false
+    @StateObject private var auditCache = FlightAuditCache()
     @FocusState private var rankingFocused: Bool
     @SwiftUI.State private var viewport = FlightViewport()
     @AppStorage("flightMap.originID") private var originID = ""
 
-    init(data: FlightMapData, sampleFresh: Bool = true, initialHorizon: FlightHorizon = .live,
+    init(data: FlightMapData, sampleFresh: Bool = true, evidenceSource: FlightEvidenceSource? = nil, initialHorizon: FlightHorizon = .live,
          onSelectRoute: ((String) -> Void)? = nil) {
         self.data = data
         self.sampleFresh = sampleFresh
+        self.evidenceSource = evidenceSource
         self.onSelectRoute = onSelectRoute
         _horizon = SwiftUI.State(initialValue: initialHorizon)
     }
 
     var body: some View {
-        let routes = data.routes(for: horizon, now: data.generatedAt ?? Date(), hop: focusedHop)
+        let frame = horizon == .live && matchOnly ? auditCache.projection(data) : data
+        let routes = frame.routes(for: horizon, now: frame.generatedAt ?? Date(), hop: focusedHop)
         let origin = data.origin(selectedID: originID.isEmpty ? nil : originID)
         VStack(alignment: .leading, spacing: 10) {
             controls(origin: origin)
             GeometryReader { geometry in
-                map(routes: routes, origin: origin, size: geometry.size)
+                map(routes: routes, activity: horizon == .live ? frame.activity : nil, origin: origin, size: geometry.size)
             }
         }
         .onAppear { reconcile(routes) }
         .onChange(of: routes.map(\.id)) { _ in reconcile(routes) }
-        .onChange(of: horizon) { _ in resetFocus(); showConnections = false; viewport.reset() }
+        .onChange(of: horizon) { _ in resetFocus(); showConnections = false; viewport.reset(); auditCache.clear() }
         .onChange(of: originID) { _ in resetFocus(); viewport.reset() }
         .onChange(of: focusedHop) { _ in resetFocus() }
+        .onChange(of: matchOnly) { enabled in
+            resetFocus()
+            if !enabled { auditCache.clear() }
+        }
         .onChange(of: showConnections) { open in
             mapHover = nil
             listHover = nil
             if open { rankingExpanded = false; pinnedID = nil }
         }
-        .onDisappear { resetFocus() }
+        .onDisappear { resetFocus(); auditCache.clear() }
     }
 
     private func controls(origin: FlightPlace?) -> some View {
@@ -108,6 +132,10 @@ struct FlightMapView: View {
             }
             .pickerStyle(.segmented).frame(maxWidth: 330)
             Spacer(minLength: 8)
+            if horizon == .live {
+                Toggle("仅看 MATCH", isOn: $matchOnly).toggleStyle(.button).controlSize(.small)
+                    .help("只统计命中兜底规则的业务连接")
+            }
             Toggle("显示目标", isOn: $showTargets).toggleStyle(.switch).controlSize(.small)
                 .help("显示已定位的目标地区")
             Button { choosingOrigin.toggle() } label: {
@@ -120,23 +148,27 @@ struct FlightMapView: View {
         }
     }
 
-    private func map(routes: [FlightRoute], origin: FlightPlace?, size: CGSize) -> some View {
+    private func map(routes: [FlightRoute], activity: FlightActivity?, origin: FlightPlace?, size: CGSize) -> some View {
         let live = horizon == .live
-        let activity = live ? data.activity : nil
+        let auditing = live && matchOnly
+        let heat = !live && showTargets && !routes.isEmpty ? FlightTargetHeat(routes: routes) : nil
         let interval = activity.map { sampleFresh ? $0.intervalSeconds : 0 }
         let stripHeight: CGFloat = activity == nil ? 0 : 66
         let railTop = stripHeight + 12
         let rankWidth = min(282, max(214, size.width * 0.31))
-        let effectiveID = showConnections ? nil : (listHover ?? pinnedID ?? mapHover)
+        let effectiveID = showConnections ? nil : (pinnedID ?? listHover ?? mapHover)
         let subject = routes.first { $0.id == effectiveID }
         let selected = routes.first { $0.id == selectedRouteID }
-        let empty = FlightMapEmptyState.resolve(routes: routes, origin: origin, showTargets: showTargets,
+        let empty = auditing && routes.isEmpty && data.online
+            ? FlightMapEmptyState(symbol: "line.3.horizontal.decrease.circle", title: "当前范围没有 MATCH 连接",
+                                  detail: "新连接命中兜底规则后会自动出现在这里。")
+            : FlightMapEmptyState.resolve(routes: routes, origin: origin, showTargets: showTargets,
                                                 live: live, online: data.online, geoNotice: data.geoNotice)
         return ZStack(alignment: .topTrailing) {
             FlightMapCanvas(routes: routes, origin: origin, showTargets: showTargets, animated: live,
                             interval: interval, selectedRouteID: selectedRouteID, focusedRouteID: effectiveID,
                             topReserved: stripHeight * 0.68, bottomReserved: 56, emptyState: empty,
-                            viewport: $viewport,
+                            viewport: $viewport, matchOnly: auditing, heat: heat,
                             hover: { id, point in
                                 guard !showConnections, !rankingExpanded, pinnedID == nil else { return }
                                 mapHover = id
@@ -144,13 +176,22 @@ struct FlightMapView: View {
                             },
                             select: { id in pin(id) })
             if let activity {
-                FlightActivityStrip(activity: activity, interval: interval ?? 0, hop: $focusedHop, showingConnections: $showConnections)
+                FlightActivityStrip(activity: activity, interval: interval ?? 0, matchOnly: auditing, hop: $focusedHop, showingConnections: $showConnections)
                     .frame(maxWidth: min(720, size.width - 20))
                     .padding([.top, .horizontal], 10)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
-            legend(showTargets).padding(.leading, 12).padding(.top, railTop)
-                .frame(maxWidth: .infinity, alignment: .leading).allowsHitTesting(false)
+            HStack(spacing: 8) {
+                if auditing {
+                    Label("MATCH 业务连接", systemImage: "line.diagonal")
+                        .font(.caption.weight(.medium)).foregroundColor(.orange)
+                        .padding(.horizontal, 9).padding(.vertical, 6).flightGlass(8)
+                } else {
+                    legend(showTargets)
+                }
+                if let heat { FlightHeatLegend(heat: heat) }
+            }
+            .padding(.leading, 12).padding(.top, railTop).frame(maxWidth: .infinity, alignment: .leading)
             if !viewport.isIdentity {
                 Button { viewport.reset() } label: {
                     Label("回到全图", systemImage: "arrow.down.right.and.arrow.up.left")
@@ -188,7 +229,8 @@ struct FlightMapView: View {
                 FlightFocusOverlay(route: subject, detail: activity?.details[subject.id], interval: interval,
                                    live: live, point: rankingExpanded ? nil : hoverPoint,
                                    available: size, top: railTop, trailing: rankingExpanded ? rankWidth + 22 : 0,
-                                   close: pinnedID == nil ? nil : { resetFocus() })
+                                   close: pinnedID == nil ? nil : { resetFocus() },
+                                   evidenceSource: evidenceSource, horizon: horizon, fullActivity: live && sampleFresh ? data.activity : nil)
             } else if let selected, !rankingExpanded {
                 FlightRouteCaption(route: selected, live: live, interval: interval)
                     .padding(.horizontal, 18).padding(.bottom, 12)

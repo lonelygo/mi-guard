@@ -25,6 +25,8 @@ struct FlightMapCanvas: View {
     let bottomReserved: CGFloat
     let emptyState: FlightMapEmptyState?
     var viewport: Binding<FlightViewport> = .constant(.identity)
+    var matchOnly = false
+    var heat: FlightTargetHeat?
     let hover: (String?, CGPoint?) -> Void
     let select: (String) -> Void
 
@@ -114,6 +116,9 @@ struct FlightMapCanvas: View {
                                         dash: [2 / viewport.scale, 5 / viewport.scale]))
         let land = dark ? Color(red: 0.145, green: 0.204, blue: 0.249) : Color(red: 0.74, green: 0.82, blue: 0.83)
         world.fill(Path(scene.land), with: .color(land))
+        if let heat {
+            FlightCountryShapes.draw(heat, in: rect, scale: viewport.scale, dark: dark, context: world)
+        }
         world.stroke(Path(scene.boundaries), with: .color((dark ? Color.white : .black).opacity(contrast == .increased ? 0.25 : 0.11)), lineWidth: 0.55 / viewport.scale)
         world.stroke(Path(scene.coast), with: .color((dark ? Color.white : .black).opacity(contrast == .increased ? 0.43 : 0.20)), lineWidth: 0.65 / viewport.scale)
 
@@ -165,7 +170,7 @@ struct FlightMapCanvas: View {
         let alpha = focused ? 1.0 : focusedRouteID != nil ? 0.12 : idle ? 0.23 : foreground ? 0.96 : 0.66
         for leg in route.legs {
             let path = Path(leg.stroke), tint = color(leg.kind)
-            let dash: [CGFloat] = idle && markLiveIdle ? [2.5 / scale, 5 / scale] : []
+            let dash: [CGFloat] = matchOnly ? [6 / scale, 4 / scale] : idle && markLiveIdle ? [2.5 / scale, 5 / scale] : []
             if focused || (foreground && !idle) {
                 context.stroke(path, with: .color(tint.opacity(focused ? 0.22 : 0.11)),
                                style: StrokeStyle(lineWidth: (route.width + (focused ? 5 : 3)) / scale, lineCap: .round))
@@ -209,6 +214,9 @@ struct FlightMapCanvas: View {
     }
 
     private func color(_ kind: FlightLegKind) -> Color {
+        if matchOnly {
+            return scheme == .dark ? Color(red: 1.0, green: 0.72, blue: 0.27) : Color(red: 0.55, green: 0.29, blue: 0.04)
+        }
         switch kind {
         case .originToEntry: return scheme == .dark ? FlightMapStyle.cyan : Color(red: 0.025, green: 0.43, blue: 0.62)
         case .entryToExit: return scheme == .dark ? FlightMapStyle.teal : Color(red: 0.0, green: 0.47, blue: 0.36)

@@ -112,6 +112,12 @@ struct FlightConnection: Decodable, Hashable, Identifiable, Sendable {
         return ruleGroup.map { "\(rule) · \($0)" } ?? rule
     }
 
+    var isBusinessMatch: Bool {
+        guard inbound?.caseInsensitiveCompare("INNER") != .orderedSame, let rule else { return false }
+        return rule.caseInsensitiveCompare("MATCH") == .orderedSame ||
+            rule.caseInsensitiveCompare("FINAL") == .orderedSame
+    }
+
     static func busiestFirst(_ left: Self, _ right: Self) -> Bool {
         if left.recent.total != right.recent.total { return left.recent.total > right.recent.total }
         if left.bytes.total != right.bytes.total { return left.bytes.total > right.bytes.total }
@@ -162,6 +168,17 @@ struct FlightActivity: Decodable, Hashable, Sendable {
     let details: [String: FlightFocusDetail]
 
     enum CodingKeys: String, CodingKey { case since, intervalSeconds, coreMeter, total, links, connections }
+
+    init(since: Date, intervalSeconds: Double, coreMeter: Bool, total: FlightLinkUsage,
+         links: [FlightLinkUsage], connections: [FlightConnection]) {
+        self.since = since
+        self.intervalSeconds = intervalSeconds
+        self.coreMeter = coreMeter
+        self.total = total
+        self.links = links
+        self.connections = connections
+        details = Dictionary(grouping: connections, by: \.routeID).mapValues(FlightFocusDetail.init(connections:))
+    }
 
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
@@ -363,6 +380,52 @@ struct FlightMapData: Decodable, Hashable, Sendable {
                       origins: origins, preferredOriginID: preferredOriginID, buckets: buckets)
     }
 
+    /// A read-only view of the current frame containing only connections that
+    /// reached Mihomo's final fallback rule. Matching routes reuse the source
+    /// geography, while frame metadata and historical buckets remain intact.
+    func matchAuditProjection() -> FlightMapData {
+        let connections = activity?.connections.filter(\.isBusinessMatch) ?? []
+        let byRoute = Dictionary(grouping: connections, by: \.routeID)
+        let routesByID = live.reduce(into: [String: FlightRoute]()) { result, route in
+            if result[route.id] == nil { result[route.id] = route }
+        }
+        let byHop = connections.reduce(into: [String: [FlightConnection]]()) { result, connection in
+            for hop in Set(routesByID[connection.routeID]?.hops ?? []) { result[hop, default: []].append(connection) }
+        }
+        let projectedLive = live.compactMap { route -> FlightRoute? in
+            guard let scoped = byRoute[route.id], !scoped.isEmpty else { return nil }
+            let traffic = Self.sum(scoped, keyPath: \.bytes)
+            let recent = Self.sum(scoped, keyPath: \.recent)
+            return FlightRoute(id: route.id, chain: route.chain, entry: route.entry, exit: route.exit,
+                               target: route.target, uploadBytes: traffic.up, downloadBytes: traffic.down,
+                               activeConnections: scoped.count,
+                               observedAt: route.observedAt, hops: route.hops, recent: recent)
+        }
+        let projectedActivity = activity.map { source -> FlightActivity in
+            let lifetime = Self.sum(connections, keyPath: \.bytes)
+            let recent = Self.sum(connections, keyPath: \.recent)
+            let total = FlightLinkUsage(name: source.total.name, managed: source.total.managed,
+                                        active: connections.count, recent: recent, observed: lifetime)
+            let links = source.links.map { link -> FlightLinkUsage in
+                let scoped: [FlightConnection]
+                if let name = link.name {
+                    scoped = byHop[name] ?? []
+                } else {
+                    scoped = connections
+                }
+                return FlightLinkUsage(name: link.name, managed: link.managed, active: scoped.count,
+                                       recent: Self.sum(scoped, keyPath: \.recent),
+                                       observed: Self.sum(scoped, keyPath: \.bytes))
+            }
+            return FlightActivity(since: source.since, intervalSeconds: source.intervalSeconds,
+                                  coreMeter: false, total: total, links: links, connections: connections)
+        }
+        return FlightMapData(generatedAt: generatedAt, online: online, liveError: liveError,
+                             historyError: historyError, geoNotice: geoNotice, origins: origins,
+                             preferredOriginID: preferredOriginID, live: projectedLive,
+                             buckets: buckets, activity: projectedActivity)
+    }
+
     func origin(selectedID: String?) -> FlightPlace? {
         let requested = selectedID ?? preferredOriginID
         return originChoices.first { $0.id == requested && $0.coordinate != nil }
@@ -387,6 +450,14 @@ struct FlightMapData: Decodable, Hashable, Sendable {
     static func addBytes(_ left: Int64, _ right: Int64) -> Int64 {
         let (sum, overflow) = max(0, left).addingReportingOverflow(max(0, right))
         return overflow ? Int64.max : sum
+    }
+
+    private static func sum(_ connections: [FlightConnection],
+                            keyPath: KeyPath<FlightConnection, FlightVolume>) -> FlightVolume {
+        connections.reduce(FlightVolume(up: 0, down: 0)) { result, connection in
+            let next = connection[keyPath: keyPath]
+            return FlightVolume(up: addBytes(result.up, next.up), down: addBytes(result.down, next.down))
+        }
     }
 
     private static func addCount(_ left: Int, _ right: Int) -> Int {

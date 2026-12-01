@@ -9,12 +9,14 @@ enum FlightNaturalEarth {
     static let boundaries = coordinates(boundaryData)
 
     private static func coordinates(_ data: String) -> [[FlightCoordinate]] {
-        data.split(separator: "\n").map { line in
-            line.split(separator: "/").compactMap { pair in
-                let values = pair.split(separator: ",", maxSplits: 1)
-                guard values.count == 2, let lon = Double(values[0]), let lat = Double(values[1]) else { return nil }
-                return FlightCoordinate(latitude: lat, longitude: lon)
-            }
+        data.split(separator: "\n").map(ring)
+    }
+
+    static func ring(_ line: Substring) -> [FlightCoordinate] {
+        line.split(separator: "/").compactMap { pair in
+            let values = pair.split(separator: ",", maxSplits: 1)
+            guard values.count == 2, let lon = Double(values[0]), let lat = Double(values[1]) else { return nil }
+            return FlightCoordinate(latitude: lat, longitude: lon)
         }
     }
 

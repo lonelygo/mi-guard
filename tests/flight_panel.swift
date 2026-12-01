@@ -8,8 +8,31 @@ private enum FlightPanelTests {
         testController()
         testMapEmptyStates()
         testMapTrafficAndPicking()
+        testHistoricalTargetHeat()
         testFocusDetails()
         print("Flight panel tests passed")
+    }
+
+    private static func testHistoricalTargetHeat() {
+        func place(_ id: String) -> FlightPlace {
+            FlightPlace(id: id, name: id, countryCode: id, latitude: nil, longitude: nil)
+        }
+        let heat = FlightTargetHeat(routes: [
+            FlightRoute(id: "via-japan", entry: place("JP"), target: place("US"), uploadBytes: 12, downloadBytes: 68),
+            FlightRoute(id: "direct-us", target: place("US"), downloadBytes: 20),
+            FlightRoute(id: "singapore", target: place("SG"), downloadBytes: 25),
+            FlightRoute(id: "unknown", exit: place("JP"), downloadBytes: 13),
+        ])
+        precondition(heat.regions.map(\.id) == ["US", "SG"] && heat.unknownBytes == 13)
+        precondition(heat.regions[0].bytes == 100 && heat.regions[1].intensity == 0.5)
+        let shapes = FlightCountryShapes.paths
+        let usPoint = FlightProjection.point(for: place("US").coordinate!, in: CGSize(width: 2, height: 1))!
+        let normalizedUS = CGPoint(x: usPoint.x / 2, y: usPoint.y)
+        precondition(shapes.count >= 170 && shapes["US"]!.contains(normalizedUS, using: .evenOdd))
+        precondition(!shapes["JP"]!.contains(normalizedUS, using: .evenOdd))
+        // Tiny regions absent at this map scale retain a geographic anchor.
+        precondition(FlightOrigins.coordinate(for: "SG") != nil)
+        precondition(shapes["FR"] != nil && shapes["NO"] != nil && shapes["ZZ"] == nil)
     }
 
     private static func testDecoder() {

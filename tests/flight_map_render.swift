@@ -13,6 +13,12 @@ private enum FlightMapRenderTest {
         if arguments.contains("--roles") {
             preview = Data(rolesDocument.utf8)
         }
+        if arguments.contains("--audit") {
+            preview = Data(auditDocument.utf8)
+        }
+        if arguments.contains("--heat") {
+            preview = Data(heatDocument.utf8)
+        }
         if let index = arguments.firstIndex(of: "--snapshot") {
             guard arguments.indices.contains(index + 1), !arguments[index + 1].hasPrefix("--") else { throw RenderError.failed }
             let path = arguments[index + 1]
@@ -51,7 +57,9 @@ private enum FlightMapRenderTest {
             precondition(controller.data != nil)
             content = AnyView(FlightPanel(controller: controller, configURL: nil))
         } else {
-            content = AnyView(FlightMapView(data: data, onSelectRoute: { pickedRoute = $0 }))
+            content = AnyView(FlightMapView(data: data,
+                                            initialHorizon: arguments.contains("--heat") ? .week : .live,
+                                            onSelectRoute: { pickedRoute = $0 }))
         }
         let root = content.frame(width: contentSize.width, height: contentSize.height).padding(20)
             .background(Color(nsColor: .windowBackgroundColor)).preferredColorScheme(light ? .light : .dark)
@@ -62,7 +70,8 @@ private enum FlightMapRenderTest {
         window.contentView = view
         view.layoutSubtreeIfNeeded()
         let interacting = arguments.contains("--connections") || arguments.contains("--focus") ||
-            arguments.contains("--rank-keys") || arguments.contains("--viewport") || arguments.contains("--roles")
+            arguments.contains("--rank-keys") || arguments.contains("--viewport") || arguments.contains("--roles") ||
+            arguments.contains("--audit") || arguments.contains("--heat")
         if interacting {
             window.setFrameOrigin(NSPoint(x: -2400, y: -1800))
             window.acceptsMouseMovedEvents = true
@@ -200,6 +209,82 @@ private enum FlightMapRenderTest {
             RunLoop.main.run(until: Date().addingTimeInterval(0.15))
             view.layoutSubtreeIfNeeded()
         }
+        if arguments.contains("--audit") {
+            guard let tracking, let beforeScene = tracking.scene,
+                  Set(beforeScene.drawings.map(\.id)) == Set(["shared", "unmatched"]),
+                  let projected = data.matchAuditProjection().activity,
+                  projected.total.active == 1,
+                  projected.total.recent == FlightVolume(up: 1, down: 10),
+                  projected.total.observed == FlightVolume(up: 10, down: 100) else {
+                throw RenderError.controlMissing(["MATCH 审计基线"])
+            }
+            let togglePoint = try textPoint(containing: "MATCH", in: view)
+            try click(togglePoint, in: window)
+            RunLoop.main.run(until: Date().addingTimeInterval(0.18))
+            view.layoutSubtreeIfNeeded()
+            guard let filteredTracking = descendants(view).compactMap({ $0 as? FlightMapTrackingView }).first,
+                  let filteredScene = filteredTracking.scene,
+                  filteredScene.drawings.map(\.id) == ["shared"],
+                  abs((filteredScene.drawings.first?.weight ?? 0) - 11) < 0.001 else {
+                throw RenderError.controlMissing(["MATCH 隐藏未命中线路"])
+            }
+            let filteredBitmap = try renderedBitmap(view)
+            let filteredRows = try recognizedRows(in: filteredBitmap)
+            let filteredText = filteredRows.map(\.text).joined(separator: "\n")
+            let compactText = filteredText.filter { !$0.isWhitespace }
+            for expected in ["MATCH", "匹配连接累计", "连接1", "10B/s", "1B/s"] {
+                guard compactText.contains(expected) else {
+                    throw RenderError.controlMissing(["MATCH 过滤读数 \(expected)：\(filteredText)"])
+                }
+            }
+            guard filteredRows.contains(where: { $0.text.contains("MATCH 业务连接") }) else {
+                throw RenderError.controlMissing(["MATCH 琥珀色审计标识"])
+            }
+            try click(togglePoint, in: window)
+            RunLoop.main.run(until: Date().addingTimeInterval(0.18))
+            view.layoutSubtreeIfNeeded()
+            guard let restored = descendants(view).compactMap({ $0 as? FlightMapTrackingView }).first?.scene,
+                  Set(restored.drawings.map(\.id)) == Set(["shared", "unmatched"]) else {
+                throw RenderError.controlMissing(["MATCH 退出后恢复全部线路"])
+            }
+            // Leave the visual artifact in audit mode after proving restoration.
+            try click(togglePoint, in: window)
+            RunLoop.main.run(until: Date().addingTimeInterval(0.18))
+            view.layoutSubtreeIfNeeded()
+        }
+        if arguments.contains("--heat") {
+            let routes = data.routes(for: .week, now: data.generatedAt ?? Date())
+            let heat = FlightTargetHeat(routes: routes)
+            let totals = Dictionary(uniqueKeysWithValues: heat.regions.map { ($0.id, $0.bytes) })
+            guard totals["US"] == 5 << 20, totals["DE"] == 3 << 20, heat.unknownBytes == 2 << 20 else {
+                throw RenderError.controlMissing(["历史目标热力汇总"])
+            }
+            let legendPoint = try textPoint(containing: "目标地区流量", in: view)
+            try click(legendPoint, in: window)
+            RunLoop.main.run(until: Date().addingTimeInterval(0.25))
+            view.layoutSubtreeIfNeeded()
+            let popovers = NSApplication.shared.windows.filter { $0 !== window && $0.isVisible }.compactMap(\.contentView)
+            var popoverText = ""
+            var popoverView: NSView?
+            for candidate in popovers {
+                let text = try recognizedText(in: renderedBitmap(candidate))
+                if text.contains("目标地区观测流量") {
+                    popoverText = text
+                    popoverView = candidate
+                    break
+                }
+            }
+            for expected in ["目标地区观测流量", "5 MB", "3 MB", "目标地区未知", "2 MB"] {
+                guard popoverText.contains(expected) else {
+                    throw RenderError.controlMissing(["热力弹窗 \(expected)：\(popoverText)"])
+                }
+            }
+            if let popoverView {
+                let popoverURL = URL(fileURLWithPath: output).deletingPathExtension()
+                    .appendingPathExtension("popover.png")
+                try renderedPNG(popoverView).write(to: popoverURL, options: .atomic)
+            }
+        }
         if arguments.contains("--rank-keys"), let tracking {
             let y: CGFloat = tracking.bounds.width >= 880 ? 31 : 92
             try click(tracking.convert(CGPoint(x: tracking.bounds.width - 62, y: y), to: nil), in: window)
@@ -282,14 +367,29 @@ private enum FlightMapRenderTest {
         return png
     }
 
-    private static func recognizedText(in bitmap: NSBitmapImageRep) throws -> String {
+    private static func recognizedRows(in bitmap: NSBitmapImageRep) throws -> [(text: String, box: CGRect)] {
         guard let image = bitmap.cgImage else { throw RenderError.failed }
         let request = VNRecognizeTextRequest()
         request.recognitionLevel = .accurate
         request.recognitionLanguages = ["zh-Hans", "en-US"]
         request.usesLanguageCorrection = false
         try VNImageRequestHandler(cgImage: image).perform([request])
-        return (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: "\n")
+        return (request.results ?? []).compactMap { observation in
+            observation.topCandidates(1).first.map { ($0.string, observation.boundingBox) }
+        }
+    }
+
+    private static func recognizedText(in bitmap: NSBitmapImageRep) throws -> String {
+        try recognizedRows(in: bitmap).map(\.text).joined(separator: "\n")
+    }
+
+    private static func textPoint(containing text: String, in view: NSView) throws -> NSPoint {
+        let bitmap = try renderedBitmap(view)
+        guard let row = try recognizedRows(in: bitmap).first(where: { $0.text.contains(text) }) else {
+            throw RenderError.controlMissing(["可点击文字 \(text)"])
+        }
+        return NSPoint(x: view.bounds.minX + row.box.midX * view.bounds.width,
+                       y: view.bounds.minY + row.box.midY * view.bounds.height)
     }
 
     private static func click(_ point: NSPoint, in window: NSWindow) throws {
@@ -367,6 +467,53 @@ private enum FlightMapRenderTest {
                       "recent":{"up":2000,"down":900000}}],
             "connections":[]
         }
+    }
+    """#
+
+    private static let auditDocument = #"""
+    {
+        "generatedAt":"2026-12-01T03:00:00Z","online":true,"preferredOriginID":"CN",
+        "live":[
+            {"id":"shared","chain":"共享路径","hops":["共享路径"],"entry":{"id":"JP","name":"Japan"},
+             "target":{"id":"US","name":"United States"},"downloadBytes":3300,"uploadBytes":330,
+             "activeConnections":2,"recent":{"up":33,"down":330}},
+            {"id":"unmatched","chain":"普通路径","hops":["普通路径"],"entry":{"id":"SG","name":"Singapore"},
+             "target":{"id":"DE","name":"Germany"},"downloadBytes":3000,"uploadBytes":300,
+             "activeConnections":1,"recent":{"up":30,"down":300}}
+        ],
+        "activity":{
+            "since":"2026-12-01T02:59:00Z","intervalSeconds":1,"coreMeter":true,
+            "total":{"active":3,"observed":{"up":330,"down":3300},"recent":{"up":33,"down":330}},
+            "links":[
+                {"name":"共享路径","active":2,"observed":{"up":30,"down":300},"recent":{"up":3,"down":30}},
+                {"name":"普通路径","active":1,"observed":{"up":300,"down":3000},"recent":{"up":30,"down":300}}
+            ],
+            "connections":[
+                {"id":"match","routeID":"shared","destination":"fallback.example:443","network":"TCP","rule":"MATCH",
+                 "bytes":{"up":10,"down":100},"recent":{"up":1,"down":10}},
+                {"id":"other","routeID":"shared","destination":"classified.example:443","network":"TCP","rule":"RuleSet",
+                 "bytes":{"up":20,"down":200},"recent":{"up":2,"down":20}},
+                {"id":"unmatched","routeID":"unmatched","destination":"ordinary.example:443","network":"TCP","rule":"GeoSite",
+                 "bytes":{"up":300,"down":3000},"recent":{"up":30,"down":300}}
+            ]
+        }
+    }
+    """#
+
+    private static let heatDocument = #"""
+    {
+        "generatedAt":"2026-12-01T12:00:00Z","online":false,"preferredOriginID":"CN",
+        "buckets":[
+            {"start":"2026-11-30T01:00:00Z","end":"2026-11-30T01:01:00Z","chain":"美国历史",
+             "entry":{"id":"JP","name":"Japan"},"target":{"id":"US","name":"United States"},
+             "downloadBytes":5242880,"connections":5},
+            {"start":"2026-11-30T02:00:00Z","end":"2026-11-30T02:01:00Z","chain":"德国历史",
+             "entry":{"id":"SG","name":"Singapore"},"target":{"id":"DE","name":"Germany"},
+             "downloadBytes":3145728,"connections":3},
+            {"start":"2026-11-30T03:00:00Z","end":"2026-11-30T03:01:00Z","chain":"未知目标",
+             "entry":{"id":"HK","name":"Hong Kong"},"target":{"id":"unknown","name":"Unknown"},
+             "downloadBytes":2097152,"connections":2}
+        ]
     }
     """#
 

@@ -107,7 +107,7 @@ enum FlightProjection {
 // Natural Earth splits these rings at the conventional dateline. Translate
 // each whole ring into the Pacific viewport before clipping it to the map.
 extension FlightProjection {
-    private static let land = makeLandPaths()
+    private static let land = makeLandPaths(FlightNaturalEarth.land, includeCoast: true)
     private static let borders: CGPath = {
         let result = CGMutablePath()
         for line in FlightNaturalEarth.boundaries {
@@ -133,9 +133,13 @@ extension FlightProjection {
         return path.copy(using: &transform) ?? CGMutablePath()
     }
 
-    private static func makeLandPaths() -> (fill: CGPath, coast: CGPath) {
+    static func regionFill(_ rings: [[FlightCoordinate]]) -> CGPath {
+        makeLandPaths(rings, includeCoast: false).fill
+    }
+
+    private static func makeLandPaths(_ rings: [[FlightCoordinate]], includeCoast: Bool) -> (fill: CGPath, coast: CGPath) {
         let fill = CGMutablePath(), coast = CGMutablePath()
-        for ring in FlightNaturalEarth.land {
+        for ring in rings {
             let points = ring.map { CGPoint(x: ($0.longitude - centralMeridian + 180) / 360, y: (90 - $0.latitude) / 180) }
             for shift: CGFloat in [0, 1] {
                 let copy = points.map { CGPoint(x: $0.x + shift, y: $0.y) }
@@ -145,6 +149,7 @@ extension FlightProjection {
                 for next in clipped.dropFirst() { fill.addLine(to: next) }
                 fill.closeSubpath()
 
+                guard includeCoast else { continue }
                 // The source's artificial dateline edges close its fill rings.
                 // Stroke the actual coast only. The canvas clips it at the new seam.
                 for i in 1..<copy.count {

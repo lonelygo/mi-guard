@@ -209,6 +209,10 @@ final class FlightPanelController: ObservableObject {
         self.now = now
     }
 
+    var evidenceSource: FlightEvidenceSource {
+        FlightEvidenceSource(readerURL: reader, configURL: configURL)
+    }
+
     func sampleState(at date: Date) -> FlightSampleState {
         guard visible, foreground else { return .inactive }
         if connecting { return .connecting }
@@ -358,7 +362,8 @@ struct FlightPanel: View {
                 VStack(alignment: .leading, spacing: 10) {
                     notices(at: timeline.date)
                     if let data = controller.data {
-                        FlightMapView(data: data, sampleFresh: controller.sampleState(at: timeline.date).allowsLiveData)
+                        FlightMapView(data: data, sampleFresh: controller.sampleState(at: timeline.date).allowsLiveData,
+                                      evidenceSource: controller.evidenceSource)
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                     } else if controller.connecting {
                         FlightPanelEmpty(symbol: "antenna.radiowaves.left.and.right", title: "正在连接 Mihomo…",

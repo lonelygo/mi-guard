@@ -3,6 +3,7 @@ import SwiftUI
 struct FlightActivityStrip: View {
     let activity: FlightActivity
     let interval: Double
+    var matchOnly = false
     @Binding var hop: String?
     @Binding var showingConnections: Bool
 
@@ -28,9 +29,9 @@ struct FlightActivityStrip: View {
             .frame(minWidth: 86, maxWidth: 175, alignment: .leading)
             metric("实时速率", down: FlightMapFormat.rate(usage?.recent.down ?? 0, seconds: interval),
                    up: FlightMapFormat.rate(usage?.recent.up ?? 0, seconds: interval))
-            metric("本次观测", down: FlightMapFormat.bytes(usage?.observed.down ?? 0),
+            metric(matchOnly ? "匹配连接累计" : "本次观测", down: FlightMapFormat.bytes(usage?.observed.down ?? 0),
                    up: FlightMapFormat.bytes(usage?.observed.up ?? 0))
-                .help("从 \(activity.since.formatted(date: .omitted, time: .standard)) 开始。\(hop == nil && activity.coreMeter ? "全部线路使用内核总计数。" : "按活跃连接采样，短连接和关闭前的末段可能漏记。")")
+                .help(matchOnly ? "当前范围内命中 MATCH 的活跃业务连接，从各自建立起累计的字节数。连接关闭后移出。" : "从 \(activity.since.formatted(date: .omitted, time: .standard)) 开始。\(hop == nil && activity.coreMeter ? "全部线路使用内核总计数。" : "按活跃连接采样，短连接和关闭前的末段可能漏记。")")
             Spacer(minLength: 0)
             Button { showingConnections.toggle() } label: {
                 HStack(spacing: 5) {

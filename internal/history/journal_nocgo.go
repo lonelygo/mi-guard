@@ -17,6 +17,10 @@ func (s *Store) RecentDecisions(context.Context, int) ([]Decision, error) {
 	}
 	return nil, ErrAnalyticsUnavailable
 }
+
+func (s *Store) DecisionsBetween(ctx context.Context, _, _ time.Time) ([]Decision, error) {
+	return s.RecentDecisions(ctx, 0)
+}
 func (s *Store) DecisionByID(context.Context, string) (Decision, error) {
 	if _, err := os.Stat(s.analyticsPath()); errors.Is(err, os.ErrNotExist) {
 		return Decision{}, ErrDecisionNotFound

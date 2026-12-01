@@ -16,6 +16,7 @@ import (
 	"strings"
 	"syscall"
 	"text/tabwriter"
+	"time"
 
 	"github.com/lonelygo/mi-guard/internal/adhoc"
 	"github.com/lonelygo/mi-guard/internal/config"
@@ -37,6 +38,7 @@ const usage = `mihomo-guard <command> [-c guard.yaml]
   check         Verify wiring and show live availability, current member, latency, bandwidth and tenure
   status        Show current groups and accounted usage (--probe for fresh checks)
   history       Print recorded usage, samples, selections and decisions (--decision ID for one event)
+  map-context   Print read-only map routing, managed-route evidence and decision history as JSON
   flights       Show regional live connections and observed traffic history (--watch to follow)
   bench         Measure managed groups, or use -g GROUP, --node NAME, -f REGEXP
                 --source FILE|URL measures an ad-hoc provider using the installed core
@@ -158,6 +160,7 @@ func run(ctx context.Context, args []string) error {
 	var live bool
 	var watch, connections bool
 	var decisionID string
+	var mapRange, mapGroup string
 	switch cmd {
 	case "bench":
 		fs.Int64Var(&opt.bytes, "bytes", 0, "total download bytes per node, shared across streams (overrides the per-stream cap)")
@@ -177,6 +180,9 @@ func run(ctx context.Context, args []string) error {
 		fs.BoolVar(&connections, "connections", false, "include live destinations, connection counters and per-hop usage; --watch samples every second")
 	case "history":
 		fs.StringVar(&decisionID, "decision", "", "include a specific recorded decision by ID")
+	case "map-context":
+		fs.StringVar(&mapRange, "range", "live", "evidence range: live, day, week or month")
+		fs.StringVar(&mapGroup, "group", "", "exact configured managed group (optional)")
 	case "init", "check", "daemon", "notify-setup":
 	default:
 		return fmt.Errorf("unknown command %q\n%s", cmd, usage)
@@ -201,6 +207,9 @@ func run(ctx context.Context, args []string) error {
 	}
 	if cmd == "history" {
 		return writeDashboardHistoryForDecision(os.Stdout, path, decisionID)
+	}
+	if cmd == "map-context" {
+		return writeMapContext(ctx, os.Stdout, path, mapRange, mapGroup, time.Now())
 	}
 	c, err := config.Load(path)
 	if err != nil {

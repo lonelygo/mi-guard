@@ -33,6 +33,27 @@ struct FlightFocusOverlay: View {
     let top: CGFloat
     let trailing: CGFloat
     let close: (() -> Void)?
+    let evidenceSource: FlightEvidenceSource?
+    let horizon: FlightHorizon
+    let fullActivity: FlightActivity?
+
+    init(route: FlightRoute, detail: FlightFocusDetail?, interval: Double?, live: Bool, point: CGPoint?,
+         available: CGSize, top: CGFloat, trailing: CGFloat, close: (() -> Void)?,
+         evidenceSource: FlightEvidenceSource? = nil, horizon: FlightHorizon = .live,
+         fullActivity: FlightActivity? = nil) {
+        self.route = route
+        self.detail = detail
+        self.interval = interval
+        self.live = live
+        self.point = point
+        self.available = available
+        self.top = top
+        self.trailing = trailing
+        self.close = close
+        self.evidenceSource = evidenceSource
+        self.horizon = horizon
+        self.fullActivity = fullActivity
+    }
 
     var body: some View {
         let width = min(350, max(160, available.width - trailing - 24))
@@ -53,6 +74,23 @@ struct FlightFocusOverlay: View {
     }
 
     private func card(width: CGFloat, ceiling: CGFloat) -> some View {
+        Group {
+            if close != nil {
+                ScrollView {
+                    cardContents(ceiling: ceiling).padding(13).frame(width: width, alignment: .leading)
+                }
+                .frame(width: width).frame(maxHeight: ceiling)
+            } else {
+                cardContents(ceiling: ceiling).padding(13).frame(width: width, alignment: .leading)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .flightGlass(12)
+        .accessibilityElement(children: .contain).accessibilityLabel("线路详情")
+        .allowsHitTesting(close != nil)
+    }
+
+    private func cardContents(ceiling: CGFloat) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .top, spacing: 8) {
                 Text(route.mapTitle).font(.callout.weight(.semibold)).lineLimit(2)
@@ -74,7 +112,7 @@ struct FlightFocusOverlay: View {
             }
             Text("\(route.activeConnections) 条\(live ? "活跃连接" : "观测")  ·  累计 \(FlightMapFormat.bytes(route.bytes))")
                 .font(.caption.monospacedDigit()).foregroundColor(.secondary)
-            if let hosts = detail?.hosts, !hosts.isEmpty, let interval, ceiling >= 160 {
+            if close == nil, let hosts = detail?.hosts, !hosts.isEmpty, let interval, ceiling >= 160 {
                 Divider()
                 HStack {
                     Text("活跃目标")
@@ -95,11 +133,20 @@ struct FlightFocusOverlay: View {
                     }
                 }
             }
+            if close != nil, let evidenceSource {
+                FlightPinnedEvidence(route: route, detail: detail, interval: interval, source: evidenceSource,
+                                     horizon: horizon, fullActivity: fullActivity)
+            } else if close != nil, let hosts = detail?.hosts, !hosts.isEmpty, let interval {
+                Divider()
+                ForEach(hosts.prefix(3)) { host in
+                    HStack {
+                        Text(verbatim: host.id).lineLimit(1).truncationMode(.middle)
+                        Spacer(minLength: 4)
+                        Text(FlightMapFormat.rate(host.recent.total, seconds: interval)).monospacedDigit()
+                    }
+                    .font(.caption)
+                }
+            }
         }
-        .padding(13).frame(width: width, alignment: .leading)
-        .fixedSize(horizontal: false, vertical: true)
-        .flightGlass(12)
-        .accessibilityElement(children: .contain).accessibilityLabel("线路详情")
-        .allowsHitTesting(close != nil)
     }
 }

@@ -98,6 +98,15 @@ func (s *Store) RecentDecisions(ctx context.Context, limit int) ([]Decision, err
 	if limit == 0 || limit > decisionRetention {
 		limit = decisionRetention
 	}
+	return s.readDecisions(ctx, "SELECT document FROM decisions ORDER BY at_ns DESC, id DESC LIMIT ?", int64(limit))
+}
+
+// DecisionsBetween reads retained events in the inclusive interval, newest first.
+func (s *Store) DecisionsBetween(ctx context.Context, from, to time.Time) ([]Decision, error) {
+	return s.readDecisions(ctx, "SELECT document FROM decisions WHERE at_ns BETWEEN ? AND ? ORDER BY at_ns DESC, id DESC", from.UnixNano(), to.UnixNano())
+}
+
+func (s *Store) readDecisions(ctx context.Context, query string, args ...any) ([]Decision, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -106,15 +115,15 @@ func (s *Store) RecentDecisions(ctx context.Context, limit int) ([]Decision, err
 		return nil, err
 	}
 	defer C.sqlite3_close(db)
-	stmt, err := prepare(db, "SELECT document FROM decisions ORDER BY at_ns DESC, id DESC LIMIT ?")
+	stmt, err := prepare(db, query)
 	if err != nil {
 		return nil, err
 	}
 	defer C.sqlite3_finalize(stmt)
-	if err := bind(stmt, int64(limit)); err != nil {
+	if err := bind(stmt, args...); err != nil {
 		return nil, err
 	}
-	result := make([]Decision, 0, min(limit, 32))
+	result := make([]Decision, 0)
 	for {
 		if err := ctx.Err(); err != nil {
 			return nil, err

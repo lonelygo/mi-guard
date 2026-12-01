@@ -13,11 +13,17 @@ import (
 // Quick probes can trigger a comparison, but their smaller transfers do not
 // contribute to the baseline.
 func Baseline(sample model.Sample, past []model.Sample) float64 {
+	value, _ := BaselineEvidence(sample, past)
+	return value
+}
+
+// BaselineEvidence also reports the number of distinct qualifying measurements.
+func BaselineEvidence(sample model.Sample, past []model.Sample) (float64, int) {
 	values := statsFor(sample, past).bandwidth
 	if len(values) == 0 {
-		return 0
+		return 0, 0
 	}
-	return percentile(values, 0.5)
+	return percentile(values, 0.5), len(values)
 }
 
 // Dropped reports whether now has fallen by at least pct from baseline. The
