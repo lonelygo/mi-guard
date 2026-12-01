@@ -46,7 +46,7 @@ struct DashboardOverview: View {
                 Label(comparison.comparable ? "相同测法的节点" : "最近测速节点", systemImage: "chart.bar.xaxis")
                     .font(.headline)
                 if comparison.rows.isEmpty {
-                    Text("所选时段没有测量值").font(.callout).foregroundColor(.secondary)
+                    Text("所选时段没有测量值").font(.callout).flightSecondaryText()
                 }
                 ForEach(comparison.rows.prefix(3)) { row in
                     Button {
@@ -64,7 +64,7 @@ struct DashboardOverview: View {
                                 }.frame(width: 45, height: 4).accessibilityHidden(true)
                             } else if !comparison.comparable {
                                 Text("\(row.series.profile.streams) 流")
-                                    .font(.caption).foregroundColor(.secondary)
+                                    .font(.caption).flightSecondaryText()
                             }
                             Text(verbatim: row.sample.successful ? "\(DashboardFormat.number(row.sample.mbps)) Mbps" : "测速失败")
                                 .foregroundColor(row.sample.successful ? .primary : Color(nsColor: .systemRed)).monospacedDigit()
@@ -73,7 +73,7 @@ struct DashboardOverview: View {
                     .help("\(row.series.route.context) · \(row.series.profile.title) · \(DashboardFormat.stamp.string(from: row.sample.time))")
                 }
                 Text(comparison.comparable ? "按各节点在所选时段的最后一次结果比较" : "按最后测速时间排列")
-                    .font(.caption).foregroundColor(.secondary)
+                    .font(.caption).flightSecondaryText()
         }.dashboardCard(13)
     }
 }

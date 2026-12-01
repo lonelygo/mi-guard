@@ -3,7 +3,7 @@ import SwiftUI
 struct FlightActivityStrip: View {
     let activity: FlightActivity
     let interval: Double
-    var matchOnly = false
+    var filtered = false
     @Binding var hop: String?
     @Binding var showingConnections: Bool
 
@@ -11,7 +11,7 @@ struct FlightActivityStrip: View {
         let usage = activity.usage(for: hop)
         HStack(spacing: 14) {
             VStack(alignment: .leading, spacing: 2) {
-                Text("关注线路").font(.caption).foregroundColor(.secondary)
+                Text("关注线路").font(.caption).flightSecondaryText()
                 Picker("关注线路", selection: $hop) {
                     Text("全部线路").tag(nil as String?)
                     let managed = activity.links.filter { $0.managed == true }.compactMap(\.name)
@@ -29,9 +29,9 @@ struct FlightActivityStrip: View {
             .frame(minWidth: 86, maxWidth: 175, alignment: .leading)
             metric("实时速率", down: FlightMapFormat.rate(usage?.recent.down ?? 0, seconds: interval),
                    up: FlightMapFormat.rate(usage?.recent.up ?? 0, seconds: interval))
-            metric(matchOnly ? "匹配连接累计" : "本次观测", down: FlightMapFormat.bytes(usage?.observed.down ?? 0),
+            metric(filtered ? "匹配连接累计" : "本次观测", down: FlightMapFormat.bytes(usage?.observed.down ?? 0),
                    up: FlightMapFormat.bytes(usage?.observed.up ?? 0))
-                .help(matchOnly ? "当前范围内命中 MATCH 的活跃业务连接，从各自建立起累计的字节数。连接关闭后移出。" : "从 \(activity.since.formatted(date: .omitted, time: .standard)) 开始。\(hop == nil && activity.coreMeter ? "全部线路使用内核总计数。" : "按活跃连接采样，短连接和关闭前的末段可能漏记。")")
+                .help(filtered ? "合计匹配连接自建立以来的字节。已关闭的连接移出统计；业务连接和内核转接可能承载同一批字节。" : "从 \(activity.since.formatted(date: .omitted, time: .standard)) 开始。\(hop == nil && activity.coreMeter ? "全部线路使用内核总计数。" : "按活跃连接采样，短连接和关闭前的末段可能漏记。")")
             Spacer(minLength: 0)
             Button { showingConnections.toggle() } label: {
                 HStack(spacing: 5) {
@@ -52,10 +52,10 @@ struct FlightActivityStrip: View {
 
     private func metric(_ label: String, down: String, up: String) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(label).font(.caption).foregroundColor(.secondary)
+            Text(label).font(.caption).flightSecondaryText()
             HStack(spacing: 7) {
                 Text("↓ \(down)").foregroundColor(.primary)
-                Text("↑ \(up)").foregroundColor(.secondary)
+                Text("↑ \(up)").flightSecondaryText()
             }
             .font(.system(.callout, design: .monospaced)).lineLimit(1).minimumScaleFactor(0.78)
         }
@@ -68,37 +68,32 @@ struct FlightConnectionsInspector: View {
     let activity: FlightActivity
     let interval: Double
     let routes: [FlightRoute]
+    let emptyText: String
     let close: () -> Void
     let select: (String) -> Void
-    @State private var search = ""
 
     var body: some View {
-        let names = Dictionary(uniqueKeysWithValues: routes.map { ($0.id, $0.chain) })
+        let routesByID = Dictionary(uniqueKeysWithValues: routes.map { ($0.id, $0) })
         let lifetime = routes.reduce(FlightVolume(up: 0, down: 0)) { sum, route in
             FlightVolume(up: FlightMapData.addBytes(sum.up, route.uploadBytes),
                          down: FlightMapData.addBytes(sum.down, route.downloadBytes))
         }
-        let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
-        let rows = activity.connections(on: routes).filter { item in
-            query.isEmpty || [item.destination, item.process ?? "", names[item.routeID] ?? ""]
-                .contains { $0.localizedCaseInsensitiveContains(query) }
-        }
+        let rows = activity.connections(on: routes)
         VStack(alignment: .leading, spacing: 8) {
             HStack {
                 Text("实时连接").font(.headline)
-                Text("\(rows.count)").font(.caption.monospacedDigit()).foregroundColor(.secondary)
+                Text("\(rows.count)").font(.caption.monospacedDigit()).flightSecondaryText()
                 Spacer()
                 Button(action: close) { Image(systemName: "xmark").frame(width: 20, height: 20) }
                     .buttonStyle(.plain).accessibilityLabel("收起实时连接")
             }
             Text("当前活跃连接累计   ↓ \(FlightMapFormat.bytes(lifetime.down))   ↑ \(FlightMapFormat.bytes(lifetime.up))")
-                .font(.caption.monospacedDigit()).foregroundColor(.secondary)
-            TextField("搜索目标、进程或线路", text: $search).textFieldStyle(.roundedBorder)
+                .font(.caption.monospacedDigit()).flightSecondaryText()
             if rows.isEmpty {
-                Text(query.isEmpty ? "当前线路没有活跃连接" : "没有匹配的连接")
-                    .font(.callout).foregroundColor(.secondary).frame(maxWidth: .infinity, maxHeight: .infinity)
+                Text(emptyText)
+                    .font(.callout).flightSecondaryText().padding(.vertical, 14).frame(maxWidth: .infinity)
             } else {
-                ScrollView {
+                FlightInspectorScroll {
                     LazyVStack(alignment: .leading, spacing: 0) {
                         ForEach(rows) { item in
                             Button { select(item.routeID) } label: {
@@ -107,14 +102,21 @@ struct FlightConnectionsInspector: View {
                                         Text(verbatim: item.destination.isEmpty ? "目标未知" : item.destination)
                                             .font(.callout.weight(.semibold)).lineLimit(1).truncationMode(.middle)
                                         Spacer(minLength: 4)
-                                        Text(item.network ?? "").font(.caption.monospaced()).foregroundColor(.secondary)
+                                        Text(item.network ?? "").font(.caption.monospaced()).flightSecondaryText()
                                     }
-                                    Text(verbatim: names[item.routeID] ?? "未注明线路")
-                                        .font(.caption).lineLimit(2).foregroundColor(.secondary)
+                                    if let address = item.resolvedDestination {
+                                        Text(verbatim: address).font(.caption.monospaced()).flightSecondaryText()
+                                    }
+                                    let route = routesByID[item.routeID]
+                                    Text(verbatim: route?.chain ?? "未注明线路").font(.callout).lineLimit(3)
+                                        .help(route?.chain ?? "")
+                                    if let front = route?.configuredFront {
+                                        Text(verbatim: "配置前置 · \(front)").font(.caption).flightSecondaryText()
+                                    }
                                     let attributes = [item.process, item.inbound?.uppercased() == "INNER" ? "内核内部" : item.inbound, item.matchedRule]
                                         .compactMap { $0 }.filter { !$0.isEmpty }
                                     if !attributes.isEmpty {
-                                        Text(verbatim: attributes.joined(separator: " · ")).font(.caption2).foregroundColor(.secondary)
+                                        Text(verbatim: attributes.joined(separator: " · ")).font(.caption2).flightSecondaryText()
                                     }
                                     Text("↓ \(FlightMapFormat.rate(item.recent.down, seconds: interval))   ↑ \(FlightMapFormat.rate(item.recent.up, seconds: interval))   ·   累计 \(FlightMapFormat.bytes(item.bytes.total))")
                                         .font(.caption.monospacedDigit()).lineLimit(1).minimumScaleFactor(0.80)
@@ -130,8 +132,6 @@ struct FlightConnectionsInspector: View {
                 }
             }
         }
-        .padding(12).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
-        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color.secondary.opacity(0.2), lineWidth: 0.7))
-        .shadow(color: .black.opacity(0.20), radius: 10, y: 4)
+        .padding(12).flightGlass(12)
     }
 }

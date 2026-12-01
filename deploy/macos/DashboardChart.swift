@@ -20,11 +20,11 @@ struct DashboardChart: View {
                     }
                     .stroke(Color.secondary.opacity(0.24), style: StrokeStyle(lineWidth: 0.7, dash: [3, 4]))
 
-                    Text("Mbps").font(.caption2).foregroundColor(.secondary)
+                    Text("Mbps").font(.caption2).flightSecondaryText()
                     ForEach(0..<3) { i in
                         let value = ceiling * (Double(i) / 2)
                         Text(verbatim: DashboardFormat.number(value))
-                            .font(.caption.monospacedDigit()).foregroundColor(.secondary)
+                            .font(.caption.monospacedDigit()).flightSecondaryText()
                             .lineLimit(1).minimumScaleFactor(0.75)
                             .frame(width: left - 8, alignment: .trailing)
                             .position(x: (left - 8) / 2, y: y(value))
@@ -60,13 +60,13 @@ struct DashboardChart: View {
                     }
                     .fill(DashboardStyle.accent)
                 } else {
-                    Text("此时段没有成功的测速").font(.callout).foregroundColor(.secondary)
+                    Text("此时段没有成功的测速").font(.callout).flightSecondaryText()
                         .frame(maxWidth: .infinity).offset(y: 8)
                 }
 
                 if !plot.failures.isEmpty {
                     let row = height - 28
-                    Text("失败").font(.caption).foregroundColor(.secondary)
+                    Text("失败").font(.caption).flightSecondaryText()
                         .frame(width: left - 8, alignment: .trailing)
                         .position(x: (left - 8) / 2, y: row)
                     Path { path in
@@ -90,7 +90,7 @@ struct DashboardChart: View {
                     let labelWidth = (right - left) / 3
                     let offset = i == 0 ? labelWidth / 2 : i == 2 ? -labelWidth / 2 : 0
                     Text(verbatim: DashboardFormat.tick(time, in: plot.domain))
-                        .font(.caption.monospacedDigit()).foregroundColor(.secondary)
+                        .font(.caption.monospacedDigit()).flightSecondaryText()
                         .lineLimit(1).minimumScaleFactor(0.8)
                         .frame(width: labelWidth, alignment: i == 0 ? .leading : i == 2 ? .trailing : .center)
                         .position(x: x(time) + offset, y: height - 8)

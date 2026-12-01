@@ -33,6 +33,7 @@ struct FlightMapCanvas: View {
     @StateObject private var cache = FlightSceneCache()
     @Environment(\.colorScheme) private var scheme
     @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.flightUsesDracula) private var usesDracula
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.controlActiveState) private var windowActivity
 
@@ -79,7 +80,7 @@ struct FlightMapCanvas: View {
                     VStack(spacing: 7) {
                         Image(systemName: emptyState.symbol).font(.title2).foregroundColor(FlightMapStyle.cyan)
                         Text(emptyState.title).font(.headline)
-                        Text(emptyState.detail).font(.callout).foregroundColor(.secondary)
+                        Text(emptyState.detail).font(.callout).flightSecondaryText()
                             .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
                     }
                     .padding(15).frame(maxWidth: 480)
@@ -95,9 +96,15 @@ struct FlightMapCanvas: View {
     private func drawMap(_ scene: FlightMapScene, viewport: FlightViewport,
                          context: inout GraphicsContext, size: CGSize) {
         let dark = scheme == .dark
-        let ocean = dark ? [Color(red: 0.065, green: 0.109, blue: 0.153), Color(red: 0.025, green: 0.049, blue: 0.083)]
-                         : [Color(red: 0.91, green: 0.95, blue: 0.97), Color(red: 0.83, green: 0.90, blue: 0.93)]
-        context.fill(Path(CGRect(origin: .zero, size: size)), with: .linearGradient(Gradient(colors: ocean), startPoint: .zero, endPoint: CGPoint(x: size.width, y: size.height)))
+        let background = Path(CGRect(origin: .zero, size: size))
+        if usesDracula {
+            context.fill(background, with: .color(FlightAppearancePalette.background))
+        } else {
+            let ocean = dark ? [Color(red: 0.065, green: 0.109, blue: 0.153), Color(red: 0.025, green: 0.049, blue: 0.083)]
+                             : [Color(red: 0.91, green: 0.95, blue: 0.97), Color(red: 0.83, green: 0.90, blue: 0.93)]
+            context.fill(background, with: .linearGradient(Gradient(colors: ocean), startPoint: .zero,
+                                                           endPoint: CGPoint(x: size.width, y: size.height)))
+        }
         let rect = scene.rect
         context.clip(to: Path(rect))
         var world = context
@@ -111,10 +118,12 @@ struct FlightMapCanvas: View {
             let y = rect.minY + rect.height * CGFloat(i) / 6
             grid.move(to: CGPoint(x: rect.minX, y: y)); grid.addLine(to: CGPoint(x: rect.maxX, y: y))
         }
-        world.stroke(grid, with: .color((dark ? Color.white : .black).opacity(0.055)),
+        world.stroke(grid, with: .color((usesDracula ? FlightAppearancePalette.comment : (dark ? Color.white : .black))
+            .opacity(usesDracula ? 0.22 : 0.055)),
                      style: StrokeStyle(lineWidth: 0.5 / viewport.scale,
                                         dash: [2 / viewport.scale, 5 / viewport.scale]))
-        let land = dark ? Color(red: 0.145, green: 0.204, blue: 0.249) : Color(red: 0.74, green: 0.82, blue: 0.83)
+        let land = usesDracula ? FlightAppearancePalette.surface
+                 : dark ? Color(red: 0.145, green: 0.204, blue: 0.249) : Color(red: 0.74, green: 0.82, blue: 0.83)
         world.fill(Path(scene.land), with: .color(land))
         if let heat {
             FlightCountryShapes.draw(heat, in: rect, scale: viewport.scale, dark: dark, context: world)
@@ -153,12 +162,15 @@ struct FlightMapCanvas: View {
             let point = viewport.screenPoint(from: m.point, in: rect)
             guard rect.contains(point) else { continue }
             let text = context.resolve(Text(verbatim: code).font(.system(size: 10, weight: .semibold, design: .monospaced))
-                .foregroundColor(dark ? .white : Color(red: 0.08, green: 0.18, blue: 0.22)))
+                .foregroundColor(usesDracula ? FlightAppearancePalette.foreground
+                    : dark ? .white : Color(red: 0.08, green: 0.18, blue: 0.22)))
             let area = CGRect(x: min(max(rect.minX + 1, point.x + 8), rect.maxX - 28),
                               y: min(max(rect.minY + 1, point.y - 20), rect.maxY - 17), width: 27, height: 16)
             guard !labels.contains(where: { $0.intersects(area) }) else { continue }
             labels.append(area)
-            context.fill(Path(roundedRect: area, cornerRadius: 4), with: .color((dark ? Color.black : .white).opacity(0.66)))
+            context.fill(Path(roundedRect: area, cornerRadius: 4), with: .color(
+                usesDracula ? FlightAppearancePalette.background.opacity(0.90) : (dark ? Color.black : .white).opacity(0.66)
+            ))
             context.draw(text, at: CGPoint(x: area.midX, y: area.midY), anchor: .center)
         }
     }
@@ -215,12 +227,13 @@ struct FlightMapCanvas: View {
 
     private func color(_ kind: FlightLegKind) -> Color {
         if matchOnly {
-            return scheme == .dark ? Color(red: 1.0, green: 0.72, blue: 0.27) : Color(red: 0.55, green: 0.29, blue: 0.04)
+            return usesDracula ? FlightAppearancePalette.orange
+                : scheme == .dark ? Color(red: 1.0, green: 0.72, blue: 0.27) : Color(red: 0.55, green: 0.29, blue: 0.04)
         }
         switch kind {
-        case .originToEntry: return scheme == .dark ? FlightMapStyle.cyan : Color(red: 0.025, green: 0.43, blue: 0.62)
-        case .entryToExit: return scheme == .dark ? FlightMapStyle.teal : Color(red: 0.0, green: 0.47, blue: 0.36)
-        case .exitToTarget: return scheme == .dark ? FlightMapStyle.violet : Color(red: 0.49, green: 0.22, blue: 0.72)
+        case .originToEntry: return FlightMapStyle.cyan
+        case .entryToExit: return FlightMapStyle.teal
+        case .exitToTarget: return FlightMapStyle.violet
         }
     }
 }

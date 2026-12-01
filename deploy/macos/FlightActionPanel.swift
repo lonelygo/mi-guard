@@ -83,6 +83,7 @@ struct FlightActionSheet: View {
     @SwiftUI.State private var testNode = ""
     @SwiftUI.State private var previewInvalidated = false
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.flightUsesDracula) private var usesDracula
 
     init(source: FlightEvidenceSource, group: String, canStartNewActions: Bool = true,
          onComplete: @escaping () -> Void) {
@@ -109,7 +110,7 @@ struct FlightActionSheet: View {
                     } else {
                         HStack(spacing: 8) {
                             ProgressView().controlSize(.small)
-                            Text("正在读取线路操作计划…").foregroundColor(.secondary)
+                            Text("正在读取线路操作计划…").flightSecondaryText()
                         }
                     }
                     if let progress = controller.progress { progressView(progress) }
@@ -120,6 +121,7 @@ struct FlightActionSheet: View {
             }
         }
         .padding(18).frame(minWidth: 500, idealWidth: 540, minHeight: 360, idealHeight: 540)
+        .background(usesDracula ? FlightAppearancePalette.background : .clear)
         .onAppear {
             if canStartNewActions {
                 controller.loadPlan(source: source, group: group)
@@ -149,7 +151,7 @@ struct FlightActionSheet: View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             VStack(alignment: .leading, spacing: 2) {
                 Text("线路操作").font(.title3.weight(.semibold))
-                Text(verbatim: group).font(.caption).foregroundColor(.secondary)
+                Text(verbatim: group).font(.caption).flightSecondaryText()
             }
             Spacer()
             Button {
@@ -188,7 +190,7 @@ struct FlightActionSheet: View {
             actionFact("全组最大预算", value: FlightActionFormat.bytes(plan.groupBytes))
             actionFact("本期剩余额度", value: plan.remainingBytes.map(FlightActionFormat.bytes) ?? "未配置 / 未知")
             Text("预览会锁定当前组状态；若配置、当前成员或候选集发生变化，执行前会要求刷新。")
-                .font(.caption2).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
+                .font(.caption2).flightSecondaryText().fixedSize(horizontal: false, vertical: true)
         }
         .padding(11).background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 9))
         .accessibilityElement(children: .contain).accessibilityLabel("线路操作计划")
@@ -249,7 +251,7 @@ struct FlightActionSheet: View {
                             .font(.callout.weight(.medium)).textSelection(.enabled)
                         if let follower = plan.follower {
                             Text("完成主组选择后，帮助程序会按计划处理随动组 \(follower.group)，并在结果中逐组报告。")
-                                .font(.caption2).foregroundColor(.secondary)
+                                .font(.caption2).flightSecondaryText()
                         }
                         Button("确认切换到 \(lockedNode)") {
                             controller.execute(.select, node: lockedNode, source: source)
@@ -265,11 +267,11 @@ struct FlightActionSheet: View {
                 }
             } else if plan.isManualSelector {
                 Text(plan.selectionNotice ?? "当前 Selector 没有可直接手动选择的物理成员。")
-                    .font(.caption).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
+                    .font(.caption).flightSecondaryText().fixedSize(horizontal: false, vertical: true)
             } else {
                 Text("\(plan.group) 是 \(plan.type) 组，不是可手动切换的 select 组；"
                      + (measurementAvailable ? "仍可执行只读测速。" : "当前测速条件也不可用。"))
-                    .font(.caption).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
+                    .font(.caption).flightSecondaryText().fixedSize(horizontal: false, vertical: true)
             }
         }
     }
@@ -282,8 +284,8 @@ struct FlightActionSheet: View {
                 Spacer()
                 Text("\(progress.completed)/\(progress.total)").monospacedDigit()
             }
-            .font(.caption).foregroundColor(.secondary)
-            if let node = progress.node { Text(verbatim: node).font(.caption2).foregroundColor(.secondary) }
+            .font(.caption).flightSecondaryText()
+            if let node = progress.node { Text(verbatim: node).font(.caption2).flightSecondaryText() }
             if controller.cancelling { Text("正在取消并等待帮助程序返回已有结果…").font(.caption).foregroundColor(.orange) }
         }
         .accessibilityElement(children: .combine).accessibilityLabel("线路操作进度")
@@ -306,7 +308,7 @@ struct FlightActionSheet: View {
                     Text("\(selection.group)：\(selection.before ?? "未知") → \(selection.after ?? "未知")")
                         .font(.callout.weight(.medium))
                     Text("\(FlightActionFormat.action(selection.action))\(selection.reason.map { " · \($0)" } ?? "")")
-                        .font(.caption).foregroundColor(.secondary)
+                        .font(.caption).flightSecondaryText()
                 }
             }
             if let issue = result.error {
@@ -337,7 +339,7 @@ struct FlightActionSheet: View {
 
     private func actionFact(_ title: String, value: String) -> some View {
         HStack(alignment: .firstTextBaseline) {
-            Text(title).foregroundColor(.secondary)
+            Text(title).flightSecondaryText()
             Spacer(minLength: 8)
             Text(verbatim: value).multilineTextAlignment(.trailing)
         }

@@ -35,16 +35,17 @@ type linkUsage struct {
 }
 
 type connectionDetail struct {
-	ID          string `json:"id"`
-	RouteID     string `json:"routeID"`
-	Destination string `json:"destination"`
-	Network     string `json:"network,omitempty"`
-	Process     string `json:"process,omitempty"`
-	Rule        string `json:"rule,omitempty"`
-	RuleGroup   string `json:"ruleGroup,omitempty"`
-	Inbound     string `json:"inbound,omitempty"`
-	Bytes       volume `json:"bytes"`
-	Recent      volume `json:"recent"`
+	ID                  string `json:"id"`
+	RouteID             string `json:"routeID"`
+	Destination         string `json:"destination"`
+	ResolvedDestination string `json:"resolvedDestination,omitempty"`
+	Network             string `json:"network,omitempty"`
+	Process             string `json:"process,omitempty"`
+	Rule                string `json:"rule,omitempty"`
+	RuleGroup           string `json:"ruleGroup,omitempty"`
+	Inbound             string `json:"inbound,omitempty"`
+	Bytes               volume `json:"bytes"`
+	Recent              volume `json:"recent"`
 }
 
 type liveActivity struct {
@@ -133,9 +134,11 @@ func (s *liveSession) observe(now time.Time, raw mihomo.TrafficSnapshot, current
 			a.Total.Recent = a.Total.Recent.plus(recent)
 		}
 		key := sha256.Sum256([]byte(c.ID))
+		destination := liveDestination(c)
 		a.Connections = append(a.Connections, connectionDetail{
-			ID: hex.EncodeToString(key[:12]), RouteID: row.ID, Destination: liveDestination(c),
-			Network: strings.ToUpper(shortText(c.Metadata.Network, 12)), Process: processName(c.Metadata.Process),
+			ID: hex.EncodeToString(key[:12]), RouteID: row.ID, Destination: destination,
+			ResolvedDestination: liveResolvedDestination(c, destination),
+			Network:             strings.ToUpper(shortText(c.Metadata.Network, 12)), Process: processName(c.Metadata.Process),
 			Rule: shortText(c.Rule, 64), RuleGroup: ruleGroup(c.Rule, c.RulePayload), Inbound: shortText(c.Metadata.Inbound, 32),
 			Bytes: volume{v.up, v.down}, Recent: recent,
 		})
@@ -204,4 +207,19 @@ func liveDestination(c *mihomo.TrafficConnection) string {
 		return net.JoinHostPort(strings.Trim(host, "[]"), strconv.Itoa(int(c.Metadata.Port)))
 	}
 	return host
+}
+
+func liveResolvedDestination(c *mihomo.TrafficConnection, displayed string) string {
+	ip, err := netip.ParseAddr(c.Metadata.Destination)
+	if err != nil || ip.IsUnspecified() {
+		return ""
+	}
+	resolved := ip.String()
+	if c.Metadata.Port != 0 {
+		resolved = net.JoinHostPort(resolved, strconv.Itoa(int(c.Metadata.Port)))
+	}
+	if resolved == displayed {
+		return ""
+	}
+	return resolved
 }

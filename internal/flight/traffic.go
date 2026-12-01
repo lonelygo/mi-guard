@@ -36,26 +36,37 @@ type reading struct {
 type snapshot map[string]reading
 
 type Monitor struct {
-	core       source
-	country    *countrySources
-	names      map[string]string
-	managed    []string
-	explicitDB bool
-	geoCache   map[netip.Addr]string
+	core             source
+	country          *countrySources
+	names            map[string]string
+	managed          []string
+	configuredFronts map[string]string
+	explicitDB       bool
+	geoCache         map[netip.Addr]string
 }
 
 func New(c config.Config, core source) *Monitor {
 	var managed []string
+	configuredFronts := make(map[string]string)
 	for _, group := range c.Groups {
 		managed = append(managed, group.Name)
-		if group.Chain != "" {
-			managed = append(managed, group.Chain)
+		if group.Chain == "" {
+			continue
+		}
+		managed = append(managed, group.Chain)
+		if group.Name == "" {
+			continue
+		}
+		if existing, ok := configuredFronts[group.Chain]; !ok {
+			configuredFronts[group.Chain] = group.Name
+		} else if existing != group.Name {
+			configuredFronts[group.Chain] = ""
 		}
 	}
 	return &Monitor{
 		core: core, country: discoverCountry(c.FlightMap.CountryDB, c.FlightMap.CoreRelativeCountryDB, c.Mihomo.ConfigPath),
 		names: c.FlightMap.RouteRegions, explicitDB: c.FlightMap.CountryDB != "",
-		geoCache: make(map[netip.Addr]string), managed: managed,
+		geoCache: make(map[netip.Addr]string), managed: managed, configuredFronts: configuredFronts,
 	}
 }
 func (m *Monitor) Close() { m.country.close() }
@@ -288,10 +299,11 @@ type pathRow struct {
 }
 type liveRow struct {
 	pathRow
-	ID     string   `json:"id"`
-	Active int64    `json:"activeConnections"`
-	Hops   []string `json:"hops,omitempty"`
-	Recent *volume  `json:"recent,omitempty"`
+	ID              string   `json:"id"`
+	Active          int64    `json:"activeConnections"`
+	Hops            []string `json:"hops,omitempty"`
+	Recent          *volume  `json:"recent,omitempty"`
+	ConfiguredFront string   `json:"configuredFront,omitempty"`
 }
 type pastRow struct {
 	pathRow
@@ -345,8 +357,20 @@ func (m *Monitor) projectFrame(now time.Time, raw mihomo.TrafficSnapshot, err er
 	f.Online = true
 	active := m.project(raw.Connections, session != nil)
 	grouped := map[route]count{}
+	configuredFronts := map[route]string{}
 	for _, v := range active {
 		sum(grouped, v.r, v.count)
+		if session == nil {
+			continue
+		}
+		front := ""
+		if chains := raw.Connections[v.sourceIndex].Chains; len(chains) > 0 {
+			front = m.configuredFronts[chains[0]]
+		}
+		if existing, seen := configuredFronts[v.r]; seen && existing != front {
+			front = ""
+		}
+		configuredFronts[v.r] = front
 	}
 	var index map[route]int
 	if session != nil {
@@ -356,7 +380,11 @@ func (m *Monitor) projectFrame(now time.Time, raw mihomo.TrafficSnapshot, err er
 		if session != nil {
 			index[r] = len(f.Live)
 		}
-		f.Live = append(f.Live, liveRow{pathRow: row(r, n), ID: routeID(r), Active: n.connections})
+		live := liveRow{pathRow: row(r, n), ID: routeID(r), Active: n.connections}
+		if front := configuredFronts[r]; front != "" {
+			live.ConfiguredFront = cleanLabel(front, true)
+		}
+		f.Live = append(f.Live, live)
 	}
 	if session != nil {
 		f.Activity = session.observe(now, raw, active, index, f.Live)

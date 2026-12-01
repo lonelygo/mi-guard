@@ -4,16 +4,29 @@ import SwiftUI
 private typealias ViewState<Value> = SwiftUI.State<Value>
 
 enum DashboardStyle {
-    static let card = Color(nsColor: NSColor(name: nil) { appearance in
-        appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-            ? NSColor(srgbRed: 0.145, green: 0.153, blue: 0.158, alpha: 1) : .white
-    })
     static let accent = Color(nsColor: NSColor(name: nil) { appearance in
         if appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua {
-            return NSColor(srgbRed: 0.32, green: 0.80, blue: 0.79, alpha: 1)
+            return NSColor(srgbRed: 0x8b / 255, green: 0xe9 / 255, blue: 0xfd / 255, alpha: 1)
         }
         return NSColor(srgbRed: 0.02, green: 0.43, blue: 0.45, alpha: 1)
     })
+}
+
+private struct DashboardCardModifier: ViewModifier {
+    let padding: CGFloat
+    @Environment(\.flightUsesDracula) private var usesDracula
+
+    func body(content: Content) -> some View {
+        content.padding(padding)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(RoundedRectangle(cornerRadius: 11).fill(
+                usesDracula ? FlightAppearancePalette.background : Color(nsColor: .controlBackgroundColor)
+            ))
+            .overlay(RoundedRectangle(cornerRadius: 11).strokeBorder(
+                usesDracula ? FlightAppearancePalette.comment.opacity(0.72)
+                    : Color(nsColor: .separatorColor).opacity(0.6), lineWidth: 0.7
+            ))
+    }
 }
 
 private extension DashboardSection {
@@ -40,11 +53,51 @@ private extension DashboardSection {
 
 extension View {
     func dashboardCard(_ padding: CGFloat = 16) -> some View {
-        self.padding(padding)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(RoundedRectangle(cornerRadius: 11).fill(DashboardStyle.card))
-            .overlay(RoundedRectangle(cornerRadius: 11).strokeBorder(Color(nsColor: .separatorColor).opacity(0.6), lineWidth: 0.7))
+        modifier(DashboardCardModifier(padding: padding))
     }
+
+    func dashboardAppearance(_ choice: FlightAppearanceChoice) -> some View {
+        modifier(DashboardAppearance(choice: choice))
+    }
+}
+
+private struct DashboardAppearance: ViewModifier {
+    let choice: FlightAppearanceChoice
+    @Environment(\.colorScheme) private var scheme
+
+    func body(content: Content) -> some View {
+        let dracula = choice.usesDracula(colorScheme: scheme)
+        return content
+            .background(dracula ? FlightAppearancePalette.background : Color(nsColor: .windowBackgroundColor))
+            .background(DashboardWindowBackdrop(dracula: dracula).frame(width: 0, height: 0).accessibilityHidden(true))
+            .foregroundColor(dracula ? FlightAppearancePalette.foreground : .primary)
+            .accentColor(dracula ? FlightAppearancePalette.cyan : DashboardStyle.accent)
+            .environment(\.flightUsesDracula, dracula)
+    }
+}
+
+/// AppKit paints the title bar outside the SwiftUI content. Resolve its
+/// background from the same appearance as the page, including system changes.
+private struct DashboardWindowBackdrop: NSViewRepresentable {
+    let dracula: Bool
+
+    final class Backdrop: NSView {
+        var dracula = false { didSet { if oldValue != dracula { apply() } } }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            apply()
+        }
+
+        private func apply() {
+            guard let window else { return }
+            window.backgroundColor = dracula ? FlightAppearancePalette.windowBackground : .windowBackgroundColor
+            window.titlebarAppearsTransparent = dracula
+        }
+    }
+
+    func makeNSView(context: Context) -> Backdrop { Backdrop() }
+    func updateNSView(_ view: Backdrop, context: Context) { view.dracula = dracula }
 }
 
 struct DashboardDisclosureButton<Label: View>: View {
@@ -59,7 +112,7 @@ struct DashboardDisclosureButton<Label: View>: View {
                 HStack(spacing: 9) { label() }
                     .frame(maxWidth: .infinity, alignment: .leading)
                 Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
-                    .font(.caption.weight(.semibold)).foregroundColor(.secondary).accessibilityHidden(true)
+                    .font(.caption.weight(.semibold)).flightSecondaryText().accessibilityHidden(true)
             }
             .frame(maxWidth: .infinity, minHeight: 28, alignment: .leading)
             .contentShape(Rectangle())
@@ -93,14 +146,14 @@ struct DashboardView: View {
             }
         }
         .frame(minWidth: 835, idealWidth: 1080, maxWidth: .infinity, minHeight: 565, idealHeight: 700, maxHeight: .infinity)
-        .background(Color(nsColor: .windowBackgroundColor))
-        .accentColor(DashboardStyle.accent)
+        .dashboardAppearance(controller.appearanceChoice)
     }
 }
 
 private struct DashboardSidebar: View {
     @ObservedObject var controller: DashboardController
     let showSettings: () -> Void
+    @Environment(\.flightUsesDracula) private var usesDracula
     private static let icon = Bundle.main.url(forResource: "AppIcon", withExtension: "icns").flatMap { NSImage(contentsOf: $0) }
 
     var body: some View {
@@ -116,26 +169,15 @@ private struct DashboardSidebar: View {
             }
             .padding(.horizontal, 16).padding(.top, 19).padding(.bottom, 16)
 
-            List {
-                ForEach(DashboardSection.allCases, id: \.self) { section in
-                    let selected = section == controller.section
-                    Button { select(section) } label: {
-                        HStack(spacing: 9) {
-                            Image(systemName: section.dashboardSymbol)
-                                .frame(width: 19).foregroundColor(selected ? DashboardStyle.accent : .secondary)
-                            Text(section.dashboardTitle).fontWeight(selected ? .semibold : .regular).foregroundColor(.primary)
-                            Spacer(minLength: 0)
-                        }
-                        .padding(.horizontal, 9).frame(height: 32)
-                        .background(RoundedRectangle(cornerRadius: 7).fill(selected ? DashboardStyle.accent.opacity(0.16) : .clear))
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityAddTraits(selected ? [.isSelected] : [])
-                    .listRowInsets(EdgeInsets(top: 1, leading: 0, bottom: 1, trailing: 0))
+            Group {
+                if usesDracula {
+                    ScrollView {
+                        VStack(spacing: 2) { navigationRows }.padding(.horizontal, 8)
+                    }.focusable()
+                } else {
+                    List { navigationRows }.listStyle(.sidebar)
                 }
             }
-            .listStyle(.sidebar)
             .onMoveCommand { direction in
                 let destinations = Array(DashboardSection.allCases)
                 guard let i = destinations.firstIndex(of: controller.section) else { return }
@@ -151,12 +193,42 @@ private struct DashboardSidebar: View {
             }
             .buttonStyle(.plain).help("打开 mi-guard 设置 (⌘,)")
         }
-        .frame(width: 176).background(.regularMaterial)
+        .frame(width: 176).background(FlightSidebarBackground())
+    }
+
+    private var navigationRows: some View {
+        ForEach(DashboardSection.allCases, id: \.self) { section in
+            let selected = section == controller.section
+            let highlight = usesDracula ? FlightAppearancePalette.surface : DashboardStyle.accent.opacity(0.16)
+            Button { select(section) } label: {
+                HStack(spacing: 9) {
+                    Image(systemName: section.dashboardSymbol)
+                        .frame(width: 19).foregroundColor(selected ? DashboardStyle.accent : .secondary)
+                    Text(section.dashboardTitle).fontWeight(selected ? .semibold : .regular)
+                    Spacer(minLength: 0)
+                }
+                .padding(.horizontal, 9).frame(height: 32)
+                .background(RoundedRectangle(cornerRadius: 7).fill(selected ? highlight : .clear))
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityAddTraits(selected ? [.isSelected] : [])
+            .listRowInsets(EdgeInsets(top: 1, leading: 0, bottom: 1, trailing: 0))
+        }
     }
 
     private func select(_ section: DashboardSection) {
         if section == .selections { controller.clearDecisionFocus() }
         controller.section = section
+    }
+}
+
+private struct FlightSidebarBackground: View {
+    @Environment(\.flightUsesDracula) private var usesDracula
+
+    @ViewBuilder var body: some View {
+        if usesDracula { FlightAppearancePalette.background }
+        else { Rectangle().fill(.regularMaterial) }
     }
 }
 
@@ -182,7 +254,7 @@ private struct DashboardPage: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(section.dashboardTitle).font(.system(size: 26, weight: .semibold))
                         .accessibilityAddTraits(.isHeader)
-                    if let snapshot { Text(subtitle(snapshot)).font(.callout).foregroundColor(.secondary) }
+                    if let snapshot { Text(subtitle(snapshot)).font(.callout).flightSecondaryText() }
                 }
                 Spacer()
                 if loading { ProgressView().controlSize(.small).accessibilityLabel("正在读取记录") }
@@ -228,7 +300,7 @@ private struct DashboardPage: View {
                         case .selections:
                             if let warning = snapshot.decisionWarning, !warning.isEmpty {
                                 Label(warning, systemImage: "exclamationmark.triangle")
-                                    .font(.callout).foregroundColor(.secondary).dashboardCard(12)
+                                    .font(.callout).flightSecondaryText().dashboardCard(12)
                             }
                             if requestedDecisionID != nil { decisionPanel(snapshot) }
                             if snapshot.groups.isEmpty {
@@ -237,7 +309,7 @@ private struct DashboardPage: View {
                             } else {
                                 if snapshot.groups.allSatisfy({ $0.lastSeen == nil }) {
                                     Text("运行 mihomo-guard check 或启动 daemon 后，这里会记录各组实际选用的节点。")
-                                        .font(.callout).foregroundColor(.secondary)
+                                        .font(.callout).flightSecondaryText()
                                 }
                                 SelectionGroupsCard(groups: snapshot.groups, decisions: snapshot.decisionHistory, onDecision: focusDecision)
                             }
@@ -286,9 +358,9 @@ struct DashboardEmpty: View {
 
     var body: some View {
         VStack(spacing: 7) {
-            Image(systemName: symbol).font(.title2).foregroundColor(.secondary).accessibilityHidden(true)
+            Image(systemName: symbol).font(.title2).flightSecondaryText().accessibilityHidden(true)
             Text(title).font(.headline)
-            if !detail.isEmpty { Text(detail).font(.callout).foregroundColor(.secondary) }
+            if !detail.isEmpty { Text(detail).font(.callout).flightSecondaryText() }
         }
         .multilineTextAlignment(.center).frame(maxWidth: .infinity).padding(.vertical, 16)
     }
@@ -305,7 +377,7 @@ private struct BudgetSummary: View {
                 metricLabel("账期额度占用", "gauge")
                 HStack(alignment: .firstTextBaseline, spacing: 5) {
                     Text(verbatim: DashboardFormat.bytes(snapshot.usedBytes)).font(.system(size: 21, weight: .semibold))
-                    Text(verbatim: "/ \(DashboardFormat.bytes(snapshot.budgetBytes))").font(.callout).foregroundColor(.secondary)
+                    Text(verbatim: "/ \(DashboardFormat.bytes(snapshot.budgetBytes))").font(.callout).flightSecondaryText()
                 }.lineLimit(1).minimumScaleFactor(0.8)
                 GeometryReader { geometry in
                     let cap = Double(max(1, snapshot.budgetBytes))
@@ -318,7 +390,7 @@ private struct BudgetSummary: View {
                     }.clipShape(Capsule())
                 }.frame(height: 4).accessibilityHidden(true)
                 Text(verbatim: "已结算 \(DashboardFormat.bytes(settled)) · 待结算 \(DashboardFormat.bytes(snapshot.pendingBytes))")
-                    .font(.caption).foregroundColor(.secondary)
+                    .font(.caption).flightSecondaryText()
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .help("额度 \(snapshot.budgetBytes) B，占用 \(snapshot.usedBytes) B，其中已结算 \(settled) B，待结算 \(snapshot.pendingBytes) B。")
@@ -329,7 +401,7 @@ private struct BudgetSummary: View {
                 VStack(alignment: .leading, spacing: 6) {
                     metricLabel("已观测节点", "server.rack")
                     Text(verbatim: "\(history.nodeCount)").font(.system(size: 21, weight: .semibold)).monospacedDigit()
-                    Text("共 \(history.sampleCount) 条测速记录").font(.caption).foregroundColor(.secondary)
+                    Text("共 \(history.sampleCount) 条测速记录").font(.caption).flightSecondaryText()
                 }
                 .frame(maxWidth: .infinity, alignment: .leading).help("同一提供方的同名节点只计一次")
                 Divider()
@@ -337,9 +409,9 @@ private struct BudgetSummary: View {
                     metricLabel("上次完整扫描", "clock.arrow.circlepath")
                     if let date = snapshot.lastSweep {
                         Text(verbatim: DashboardFormat.clock.string(from: date)).font(.system(size: 21, weight: .semibold)).monospacedDigit()
-                        Text(verbatim: "\(DashboardFormat.date.string(from: date)) 开始").font(.caption).foregroundColor(.secondary)
+                        Text(verbatim: "\(DashboardFormat.date.string(from: date)) 开始").font(.caption).flightSecondaryText()
                     } else {
-                        Text("未记录").font(.headline).foregroundColor(.secondary)
+                        Text("未记录").font(.headline).flightSecondaryText()
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -352,7 +424,7 @@ private struct BudgetSummary: View {
     private func metricLabel(_ title: String, _ symbol: String) -> some View {
         HStack(spacing: 5) {
             Image(systemName: symbol).foregroundColor(DashboardStyle.accent).accessibilityHidden(true)
-            Text(title).foregroundColor(.secondary)
+            Text(title).flightSecondaryText()
         }.font(.callout)
     }
 }
@@ -369,12 +441,12 @@ private struct RouteBrowser: View {
             HStack {
                 Text("测速路径").font(.headline)
                 Spacer()
-                Image(systemName: "magnifyingglass").foregroundColor(.secondary).accessibilityHidden(true)
+                Image(systemName: "magnifyingglass").flightSecondaryText().accessibilityHidden(true)
                 TextField("搜索节点、提供方或路径", text: $search).textFieldStyle(.roundedBorder).frame(maxWidth: 225)
             }
             if routes.isEmpty {
                 HStack {
-                    Text("没有匹配的路径").foregroundColor(.secondary)
+                    Text("没有匹配的路径").flightSecondaryText()
                     Button("清除搜索") { search = "" }
                 }.frame(maxWidth: .infinity).padding(.vertical, 8)
             } else {
@@ -382,9 +454,9 @@ private struct RouteBrowser: View {
                     ForEach(routes, id: \.self) { route in
                         HStack(spacing: 9) {
                             Text(verbatim: route.name).fontWeight(.medium).frame(maxWidth: .infinity, alignment: .leading)
-                            Text(verbatim: route.context).foregroundColor(.secondary).frame(maxWidth: .infinity, alignment: .leading)
+                            Text(verbatim: route.context).flightSecondaryText().frame(maxWidth: .infinity, alignment: .leading)
                             let count = (history.profiles[route] ?? []).reduce(0) { $0 + (history.records[$1]?.count ?? 0) }
-                            Text("\(count) 条").font(.caption.monospacedDigit()).foregroundColor(.secondary)
+                            Text("\(count) 条").font(.caption.monospacedDigit()).flightSecondaryText()
                         }
                         .lineLimit(1).truncationMode(.middle).padding(.vertical, 2).help(route.title).tag(route)
                     }
@@ -451,15 +523,15 @@ private struct TrendCard: View {
             HStack(alignment: .lastTextBaseline, spacing: 7) {
                 if latest.successful {
                     Text(verbatim: DashboardFormat.number(latest.mbps)).font(.system(size: 25, weight: .semibold)).monospacedDigit()
-                    Text("Mbps").font(.callout).foregroundColor(.secondary)
+                    Text("Mbps").font(.callout).flightSecondaryText()
                 } else {
                     Label("测速失败", systemImage: "xmark.circle").font(.headline).foregroundColor(Color(nsColor: .systemRed))
                 }
                 Text(verbatim: "最近一次 · \(DashboardFormat.shortStamp.string(from: latest.time))")
-                    .font(.caption).foregroundColor(.secondary).help(DashboardFormat.precise.string(from: latest.time))
+                    .font(.caption).flightSecondaryText().help(DashboardFormat.precise.string(from: latest.time))
                 Spacer(minLength: 4)
                 Text(series.canConnect ? "成功 \(rows.count - plot.failures.count) 次 · 失败 \(plot.failures.count) 次" : "参数或路径不全 · 仅显示独立点")
-                    .font(.caption).foregroundColor(.secondary)
+                    .font(.caption).flightSecondaryText()
             }
             if !latest.successful && !latest.error.isEmpty {
                 Text(verbatim: latest.error == "failed" ? "未取得有效的下载结果" : latest.error)
@@ -489,10 +561,10 @@ private struct SeriesLabel: View {
         HStack(spacing: 6) {
             VStack(alignment: .leading, spacing: 3) {
                 Text(verbatim: current).font(.headline)
-                Text(verbatim: detail).font(.caption).foregroundColor(.secondary)
+                Text(verbatim: detail).font(.caption).flightSecondaryText()
             }.lineLimit(1).truncationMode(.middle)
             Spacer(minLength: 0)
-            if selectable { Image(systemName: "chevron.down").font(.caption.weight(.semibold)).foregroundColor(.secondary) }
+            if selectable { Image(systemName: "chevron.down").font(.caption.weight(.semibold)).flightSecondaryText() }
         }
         .padding(.horizontal, 10).padding(.vertical, 8)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -575,7 +647,7 @@ private struct SampleRows: View {
                 Text("实际下载量").frame(width: 96, alignment: .trailing)
                 Text("失败 / 尝试").frame(width: 66, alignment: .trailing)
             }
-            .font(.caption.weight(.medium)).foregroundColor(.secondary).padding(.top, 5)
+            .font(.caption.weight(.medium)).flightSecondaryText().padding(.top, 5)
             ForEach(rows.indices.reversed(), id: \.self) { index in
                 let row = rows[index]
                 let speed = row.successful ? DashboardFormat.number(row.mbps) : "失败"
@@ -592,7 +664,7 @@ private struct SampleRows: View {
                         Text(verbatim: "\(row.failures) / \(row.attempts)").frame(width: 66, alignment: .trailing)
                     }.font(.callout.monospacedDigit())
                     if !row.successful {
-                        Text(verbatim: reason).font(.callout).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
+                        Text(verbatim: reason).font(.callout).flightSecondaryText().fixedSize(horizontal: false, vertical: true)
                     }
                 }
                 .textSelection(.enabled).help("\(DashboardFormat.precise.string(from: row.time)) · \(row.bytes) B")
@@ -637,12 +709,12 @@ private struct SelectionGroupRow: View {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(verbatim: group.name).font(.callout.weight(.semibold))
                     Text(verbatim: group.chain.isEmpty ? (group.configured ? "手动策略组" : "已观测策略组") : "前置组 · " + group.chain)
-                        .font(.caption).foregroundColor(.secondary)
+                        .font(.caption).flightSecondaryText()
                 }
                 Spacer(minLength: 8)
                 VStack(alignment: .trailing, spacing: 3) {
                     Text(verbatim: group.node.isEmpty ? "未记录节点" : group.node).font(.callout.weight(.medium))
-                    Text(verbatim: span).font(.caption.monospacedDigit()).foregroundColor(.secondary)
+                    Text(verbatim: span).font(.caption.monospacedDigit()).flightSecondaryText()
                 }
             }
             .lineLimit(1).truncationMode(.middle).padding(.vertical, 2)
@@ -659,7 +731,7 @@ private struct SelectionGroupRow: View {
                         Button("查看最近一次决策") { onDecision(latest.id) }.buttonStyle(.link)
                     }
                 }
-                .font(.callout).foregroundColor(.secondary).textSelection(.enabled).padding(.bottom, 5)
+                .font(.callout).flightSecondaryText().textSelection(.enabled).padding(.bottom, 5)
             }
         }
     }

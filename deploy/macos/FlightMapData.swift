@@ -90,6 +90,7 @@ struct FlightConnection: Decodable, Hashable, Identifiable, Sendable {
     let id: String
     let routeID: String
     let destination: String
+    let resolvedDestination: String?
     let network: String?
     let process: String?
     let rule: String?
@@ -123,6 +124,144 @@ struct FlightConnection: Decodable, Hashable, Identifiable, Sendable {
         if left.bytes.total != right.bytes.total { return left.bytes.total > right.bytes.total }
         return left.id < right.id
     }
+}
+
+/// A connection-search expression compiled once when the user edits it and
+/// reused for every connection in subsequent live frames.
+struct FlightConnectionSearchQuery: @unchecked Sendable {
+    let text: String
+    let usesRegularExpression: Bool
+    let errorDescription: String?
+
+    private let expression: NSRegularExpression?
+
+    init(_ text: String, regularExpression: Bool = false) {
+        let value = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.text = value
+        usesRegularExpression = regularExpression
+        guard regularExpression, !value.isEmpty else {
+            expression = nil
+            errorDescription = nil
+            return
+        }
+        guard value.utf16.count <= Self.maximumPatternLength else {
+            expression = nil
+            errorDescription = "正则表达式不能超过 \(Self.maximumPatternLength) 个字符"
+            return
+        }
+        do {
+            expression = try NSRegularExpression(pattern: value, options: [.caseInsensitive])
+            errorDescription = nil
+        } catch {
+            expression = nil
+            errorDescription = "正则表达式无效"
+        }
+    }
+
+    var isEmpty: Bool { text.isEmpty }
+    var isValid: Bool { errorDescription == nil }
+
+    fileprivate func filter(_ connections: [FlightConnection], routesByID: [String: FlightRoute])
+        -> (connections: [FlightConnection], error: String?) {
+        if let errorDescription { return ([], errorDescription) }
+        guard !isEmpty else { return (connections, nil) }
+        guard usesRegularExpression, let expression else {
+            var matches: [FlightConnection] = []
+            matches.reserveCapacity(connections.count)
+            for connection in connections {
+                if Task<Never, Never>.isCancelled { return ([], Self.cancelledDescription) }
+                if searchFields(connection, route: routesByID[connection.routeID]).contains(where: {
+                    $0.localizedCaseInsensitiveContains(text)
+                }) { matches.append(connection) }
+            }
+            return (matches, nil)
+        }
+
+        let deadline = ProcessInfo.processInfo.systemUptime + Self.regularExpressionBudget
+        var matches: [FlightConnection] = []
+        matches.reserveCapacity(connections.count)
+        for connection in connections {
+            if Task<Never, Never>.isCancelled { return ([], Self.cancelledDescription) }
+            if ProcessInfo.processInfo.systemUptime >= deadline {
+                return ([], Self.timeoutDescription)
+            }
+            switch matchesRegularExpression(expression, connection: connection,
+                                             route: routesByID[connection.routeID], deadline: deadline) {
+            case .matched:
+                matches.append(connection)
+            case .notMatched:
+                break
+            case .timedOut:
+                return ([], Self.timeoutDescription)
+            case .cancelled:
+                return ([], Self.cancelledDescription)
+            }
+        }
+        return (matches, nil)
+    }
+
+    private func searchFields(_ connection: FlightConnection, route: FlightRoute?) -> [String] {
+        var fields = [
+            connection.destination,
+            connection.destinationHost,
+            connection.resolvedDestination ?? "",
+            connection.network ?? "",
+            connection.process ?? "",
+            connection.inbound ?? "",
+            connection.rule ?? "",
+            connection.ruleGroup ?? "",
+            connection.matchedRule ?? ""
+        ]
+        if let rule = connection.rule, !rule.isEmpty,
+           let group = connection.ruleGroup, !group.isEmpty {
+            fields.append("\(rule): \(group)")
+        }
+        if let inbound = connection.inbound, !inbound.isEmpty,
+           let network = connection.network, !network.isEmpty {
+            fields.append("\(inbound) | \(network)")
+        }
+        if let route {
+            fields.append(route.chain)
+            fields.append(route.configuredFront ?? "")
+            fields.append(contentsOf: route.hops)
+        }
+        return fields.filter { !$0.isEmpty }
+    }
+
+    private func matchesRegularExpression(_ expression: NSRegularExpression, connection: FlightConnection,
+                                          route: FlightRoute?, deadline: TimeInterval) -> MatchResult {
+        for value in searchFields(connection, route: route) {
+            if Task<Never, Never>.isCancelled { return .cancelled }
+            if ProcessInfo.processInfo.systemUptime >= deadline { return .timedOut }
+            var matched = false
+            var timedOut = false
+            var cancelled = false
+            expression.enumerateMatches(in: value, options: [.reportProgress],
+                                        range: NSRange(value.startIndex..., in: value)) { result, _, stop in
+                if Task<Never, Never>.isCancelled {
+                    cancelled = true
+                    stop.pointee = true
+                } else if ProcessInfo.processInfo.systemUptime >= deadline {
+                    timedOut = true
+                    stop.pointee = true
+                } else if result != nil {
+                    matched = true
+                    stop.pointee = true
+                }
+            }
+            if cancelled { return .cancelled }
+            if timedOut { return .timedOut }
+            if matched { return .matched }
+        }
+        return .notMatched
+    }
+
+    private enum MatchResult { case matched, notMatched, timedOut, cancelled }
+
+    private static let maximumPatternLength = 256
+    private static let regularExpressionBudget: TimeInterval = 0.050
+    private static let timeoutDescription = "正则表达式匹配超时，请简化表达式"
+    private static let cancelledDescription = "连接搜索已取消"
 }
 
 struct FlightHostTraffic: Identifiable, Hashable, Sendable {
@@ -215,11 +354,13 @@ struct FlightRoute: Decodable, Hashable, Identifiable, Sendable {
     let activeConnections: Int
     let observedAt: Date?
     let hops: [String]
+    let configuredFront: String?
     let recent: FlightVolume?
 
     init(id: String, chain: String = "", entry: FlightPlace? = nil, exit: FlightPlace? = nil,
          target: FlightPlace? = nil, uploadBytes: Int64 = 0, downloadBytes: Int64 = 0,
-         activeConnections: Int = 0, observedAt: Date? = nil, hops: [String] = [], recent: FlightVolume? = nil) {
+         activeConnections: Int = 0, observedAt: Date? = nil, hops: [String] = [],
+         configuredFront: String? = nil, recent: FlightVolume? = nil) {
         self.id = id
         self.chain = chain
         self.entry = entry
@@ -230,11 +371,12 @@ struct FlightRoute: Decodable, Hashable, Identifiable, Sendable {
         self.activeConnections = activeConnections
         self.observedAt = observedAt
         self.hops = hops
+        self.configuredFront = configuredFront
         self.recent = recent
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, chain, entry, exit, target, uploadBytes, downloadBytes, activeConnections, observedAt, hops, recent
+        case id, chain, entry, exit, target, uploadBytes, downloadBytes, activeConnections, observedAt, hops, configuredFront, recent
     }
 
     init(from decoder: Decoder) throws {
@@ -249,6 +391,7 @@ struct FlightRoute: Decodable, Hashable, Identifiable, Sendable {
         activeConnections = try values.decodeIfPresent(Int.self, forKey: .activeConnections) ?? 0
         observedAt = try values.decodeIfPresent(Date.self, forKey: .observedAt)
         hops = try values.decodeIfPresent([String].self, forKey: .hops) ?? []
+        configuredFront = try values.decodeIfPresent(String.self, forKey: .configuredFront)
         recent = try values.decodeIfPresent(FlightVolume.self, forKey: .recent)
     }
 
@@ -380,15 +523,24 @@ struct FlightMapData: Decodable, Hashable, Sendable {
                       origins: origins, preferredOriginID: preferredOriginID, buckets: buckets)
     }
 
-    /// A read-only view of the current frame containing only connections that
-    /// reached Mihomo's final fallback rule. Matching routes reuse the source
-    /// geography, while frame metadata and historical buckets remain intact.
-    func matchAuditProjection() -> FlightMapData {
-        let connections = activity?.connections.filter(\.isBusinessMatch) ?? []
-        let byRoute = Dictionary(grouping: connections, by: \.routeID)
+    /// A read-only view rebuilt from one connection-level filter. Search and
+    /// MATCH predicates compose before route, link and total aggregation, so
+    /// every live surface reports the same filtered set. Frame metadata and
+    /// historical buckets remain intact.
+    func connectionProjection(matching query: FlightConnectionSearchQuery? = nil,
+                              matchOnly: Bool = false) -> (frame: FlightMapData, error: String?) {
+        if !matchOnly && (query?.isEmpty ?? true) { return (self, nil) }
         let routesByID = live.reduce(into: [String: FlightRoute]()) { result, route in
             if result[route.id] == nil { result[route.id] = route }
         }
+        var connections = activity?.connections.filter { !matchOnly || $0.isBusinessMatch } ?? []
+        var searchError: String?
+        if let query {
+            let result = query.filter(connections, routesByID: routesByID)
+            connections = result.connections
+            searchError = result.error
+        }
+        let byRoute = Dictionary(grouping: connections, by: \.routeID)
         let byHop = connections.reduce(into: [String: [FlightConnection]]()) { result, connection in
             for hop in Set(routesByID[connection.routeID]?.hops ?? []) { result[hop, default: []].append(connection) }
         }
@@ -399,7 +551,8 @@ struct FlightMapData: Decodable, Hashable, Sendable {
             return FlightRoute(id: route.id, chain: route.chain, entry: route.entry, exit: route.exit,
                                target: route.target, uploadBytes: traffic.up, downloadBytes: traffic.down,
                                activeConnections: scoped.count,
-                               observedAt: route.observedAt, hops: route.hops, recent: recent)
+                               observedAt: route.observedAt, hops: route.hops,
+                               configuredFront: route.configuredFront, recent: recent)
         }
         let projectedActivity = activity.map { source -> FlightActivity in
             let lifetime = Self.sum(connections, keyPath: \.bytes)
@@ -420,10 +573,17 @@ struct FlightMapData: Decodable, Hashable, Sendable {
             return FlightActivity(since: source.since, intervalSeconds: source.intervalSeconds,
                                   coreMeter: false, total: total, links: links, connections: connections)
         }
-        return FlightMapData(generatedAt: generatedAt, online: online, liveError: liveError,
-                             historyError: historyError, geoNotice: geoNotice, origins: origins,
-                             preferredOriginID: preferredOriginID, live: projectedLive,
-                             buckets: buckets, activity: projectedActivity)
+        let frame = FlightMapData(generatedAt: generatedAt, online: online, liveError: liveError,
+                                  historyError: historyError, geoNotice: geoNotice, origins: origins,
+                                  preferredOriginID: preferredOriginID, live: projectedLive,
+                                  buckets: buckets, activity: projectedActivity)
+        return (frame, searchError)
+    }
+
+    /// A read-only view of the current frame containing only connections that
+    /// reached Mihomo's final fallback rule.
+    func matchAuditProjection() -> FlightMapData {
+        connectionProjection(matchOnly: true).frame
     }
 
     func origin(selectedID: String?) -> FlightPlace? {

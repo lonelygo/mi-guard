@@ -123,7 +123,7 @@ func TestLiveFallbackOmitsInnerAndRebasesAfterLongGap(t *testing.T) {
 }
 
 func TestConnectionDetailsAreOptInAndReadOnly(t *testing.T) {
-	const response = `{"connections":[{"id":"private-id","metadata":{"host":"sample.example","network":"tcp","destinationPort":"443","process":"Browser","processPath":"/private/app","sourceIP":"10.0.0.77"},"chains":["node","ordinary"],"rule":"DomainSuffix","rulePayload":"private-rule","upload":7,"download":10},{"id":"ipv6","metadata":{"destinationIP":"2001:db8::1","destinationPort":53,"host":"https://user:pass@example.org/secret"},"chains":["DIRECT"],"rule":"GEOSITE","rulePayload":"test-service"},{"id":"rules","chains":["DIRECT"],"rule":"RuleSet","rulePayload":"https://redacted.invalid/private-set"}]}`
+	const response = `{"connections":[{"id":"private-id","metadata":{"host":"sample.example","destinationIP":"203.0.113.7","network":"tcp","destinationPort":"443","process":"Browser","processPath":"/private/app","sourceIP":"10.0.0.77"},"chains":["node","ordinary"],"rule":"DomainSuffix","rulePayload":"private-rule","upload":7,"download":10},{"id":"ipv6","metadata":{"destinationIP":"2001:db8::1","destinationPort":53,"host":"https://user:pass@example.org/secret"},"chains":["DIRECT"],"rule":"GEOSITE","rulePayload":"test-service"},{"id":"ipv6-resolved","metadata":{"host":"v6.example","destinationIP":"2001:db8::2","destinationPort":8443},"chains":["DIRECT"]},{"id":"rules","metadata":{"destinationIP":"not-an-ip","remoteDestination":"198.51.100.9"},"chains":["ambiguous"],"rule":"RuleSet","rulePayload":"https://redacted.invalid/private-set"}]}`
 	var calls atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
@@ -133,7 +133,11 @@ func TestConnectionDetailsAreOptInAndReadOnly(t *testing.T) {
 		_, _ = w.Write([]byte(response))
 	}))
 	defer server.Close()
-	m := New(config.Config{}, mihomo.New(server.URL, ""))
+	m := New(config.Config{Groups: []config.Group{
+		{Name: "Front", Chain: "node"},
+		{Name: "First", Chain: "ambiguous"},
+		{Name: "Second", Chain: "ambiguous"},
+	}}, mihomo.New(server.URL, ""))
 	defer m.Close()
 	dir := t.TempDir()
 	store := history.New(filepath.Join(dir, "ledger.json"), 5, 1)
@@ -143,14 +147,19 @@ func TestConnectionDetailsAreOptInAndReadOnly(t *testing.T) {
 			t.Fatal(err)
 		}
 		body := out.String()
-		for _, want := range []string{"sample.example:443", "[2001:db8::1]:53", "Browser", "DomainSuffix", `"ruleGroup":"test-service"`, `"activity"`} {
+		for _, want := range []string{"sample.example:443", "[2001:db8::1]:53", "Browser", "DomainSuffix", `"ruleGroup":"test-service"`, `"resolvedDestination":"203.0.113.7:443"`, `"resolvedDestination":"[2001:db8::2]:8443"`, `"configuredFront":"Front"`, `"activity"`} {
 			if strings.Contains(body, want) != detailed {
 				t.Errorf("detail %s mode %v: %s", want, detailed, body)
 			}
 		}
-		for _, secret := range []string{"private-id", "/private/app", "10.0.0.77", "private-rule", "user:pass", "redacted.invalid"} {
+		for _, secret := range []string{"private-id", "/private/app", "10.0.0.77", "private-rule", "user:pass", "redacted.invalid", "198.51.100.9"} {
 			if strings.Contains(body, secret) {
 				t.Errorf("unnecessary private field %s escaped", secret)
+			}
+		}
+		for _, invalid := range []string{`"resolvedDestination":"[2001:db8::1]:53"`, `"configuredFront":"First"`, `"configuredFront":"Second"`, "not-an-ip"} {
+			if strings.Contains(body, invalid) {
+				t.Errorf("invalid or ambiguous detail %s escaped: %s", invalid, body)
 			}
 		}
 	}

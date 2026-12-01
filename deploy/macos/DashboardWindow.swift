@@ -13,12 +13,14 @@ final class DashboardController: ObservableObject {
     @Published private(set) var notificationRecords: [NotificationRecord] = []
     @Published private(set) var selectedNotificationID: String?
     @Published private(set) var notificationProblem: String?
+    @Published private(set) var appearanceChoice: FlightAppearanceChoice
 
     let readerURL: URL
     private let preferences: UserDefaults
     private let notificationInbox: NotificationInboxStore
     private var transientNotifications: [NotificationRecord] = []
     private let configKey = "dashboard.guardConfigPath"
+    var appearanceDidChange: (() -> Void)?
     private var process: Process?
 
     init(reader: URL = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/mihomo-guard"),
@@ -27,16 +29,25 @@ final class DashboardController: ObservableObject {
         self.readerURL = reader
         self.preferences = preferences
         self.notificationInbox = notificationInbox
+        appearanceChoice = FlightAppearanceChoice.stored(in: preferences)
         if let path = preferences.string(forKey: configKey), path.hasPrefix("/") {
             configURL = URL(fileURLWithPath: path)
         }
         refreshNotifications()
     }
 
+    func setAppearance(_ choice: FlightAppearanceChoice) {
+        guard choice != appearanceChoice else { return }
+        appearanceChoice = choice
+        preferences.set(choice.rawValue, forKey: FlightAppearanceChoice.preferenceKey)
+        appearanceDidChange?()
+    }
+
     func chooseConfig() {
         let panel = NSOpenPanel()
         panel.title = "选择 mihomo-guard 配置"
         panel.prompt = "打开"
+        panel.appearance = appearanceChoice.windowAppearance
         panel.allowedContentTypes = [UTType(filenameExtension: "yaml"), UTType(filenameExtension: "yml")].compactMap { $0 }
         panel.directoryURL = configURL?.deletingLastPathComponent()
         guard panel.runModal() == .OK, let url = panel.url else { return }
@@ -187,7 +198,7 @@ final class DashboardController: ObservableObject {
 }
 
 @MainActor
-final class DashboardWindow: NSObject {
+final class DashboardWindow: NSObject, NSMenuItemValidation {
     let controller: DashboardController
     let window: NSWindow
     private(set) var settingsWindow: NSWindow?
@@ -207,6 +218,8 @@ final class DashboardWindow: NSObject {
         window.contentMinSize = NSSize(width: 850, height: 565)
         window.center()
         if restoreFrame { window.setFrameAutosaveName("mi-guard-history") }
+        controller.appearanceDidChange = { [weak self] in self?.applyAppearance() }
+        applyAppearance()
     }
 
     func present(_ destination: DashboardDestination? = nil, notification: NotificationRecord? = nil) {
@@ -240,12 +253,36 @@ final class DashboardWindow: NSObject {
             settings.isReleasedWhenClosed = false
             settings.center()
             settingsWindow = settings
+            applyAppearance()
         }
         settingsWindow?.makeKeyAndOrderFront(nil)
     }
 
+    private func applyAppearance() {
+        let appearance = controller.appearanceChoice.windowAppearance
+        window.appearance = appearance
+        settingsWindow?.appearance = appearance
+        window.contentView?.needsDisplay = true
+        settingsWindow?.contentView?.needsDisplay = true
+    }
+
     @objc func openConfig(_ sender: Any?) { controller.chooseConfig() }
     @objc func defaultConfig(_ sender: Any?) { controller.useConfig(nil, remember: true) }
+    @objc func findLiveConnections(_ sender: Any?) {
+        guard let field = FlightConnectionFindField.visible(in: window.contentView),
+              window.makeFirstResponder(field) else { return }
+        field.selectText(nil)
+    }
+
+    func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        if item.action == #selector(findLiveConnections(_:)) {
+            if let key = NSApp.keyWindow, key !== window { return false }
+            return window.isVisible && !window.isMiniaturized && window.attachedSheet == nil
+                && FlightConnectionFindField.visible(in: window.contentView) != nil
+        }
+        return true
+    }
+
     @objc func refresh(_ sender: Any?) {
         if controller.section == .notifications { controller.refreshNotifications() }
         else { controller.refresh() }
@@ -278,6 +315,8 @@ final class DashboardWindow: NSObject {
         edit.addItem(withTitle: "复制", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
         edit.addItem(withTitle: "粘贴", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
         edit.addItem(withTitle: "全选", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        edit.addItem(.separator())
+        edit.addItem(withTitle: "查找实时连接…", action: #selector(findLiveConnections(_:)), keyEquivalent: "f").target = self
         let windows = submenu("窗口")
         windows.addItem(withTitle: "最小化", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
         windows.addItem(withTitle: "缩放", action: #selector(NSWindow.performZoom(_:)), keyEquivalent: "")

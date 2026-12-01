@@ -19,6 +19,9 @@ private enum FlightMapRenderTest {
         if arguments.contains("--heat") {
             preview = Data(heatDocument.utf8)
         }
+        if arguments.contains("--search") {
+            preview = Data(searchDocument.utf8)
+        }
         if let index = arguments.firstIndex(of: "--snapshot") {
             guard arguments.indices.contains(index + 1), !arguments[index + 1].hasPrefix("--") else { throw RenderError.failed }
             let path = arguments[index + 1]
@@ -27,6 +30,7 @@ private enum FlightMapRenderTest {
         }
         let output = arguments.first { !$0.hasPrefix("--") } ?? "/tmp/mi-guard-flight-map.png"
         let light = arguments.contains("--light")
+        let dracula = arguments.contains("--dracula")
         let compact = arguments.contains("--compact")
         let panel = arguments.contains("--panel")
         let error = arguments.contains("--error")
@@ -62,16 +66,18 @@ private enum FlightMapRenderTest {
                                             onSelectRoute: { pickedRoute = $0 }))
         }
         let root = content.frame(width: contentSize.width, height: contentSize.height).padding(20)
-            .background(Color(nsColor: .windowBackgroundColor)).preferredColorScheme(light ? .light : .dark)
+            .background(dracula ? FlightAppearancePalette.background : Color(nsColor: .windowBackgroundColor))
+            .environment(\.flightUsesDracula, dracula)
+            .preferredColorScheme(light && !dracula ? .light : .dark)
         let view = NSHostingView(rootView: root)
-        view.appearance = NSAppearance(named: light ? .aqua : .darkAqua)
+        view.appearance = NSAppearance(named: light && !dracula ? .aqua : .darkAqua)
         view.frame = CGRect(origin: .zero, size: surfaceSize)
         let window = NSWindow(contentRect: view.frame, styleMask: [.borderless], backing: .buffered, defer: false)
         window.contentView = view
         view.layoutSubtreeIfNeeded()
         let interacting = arguments.contains("--connections") || arguments.contains("--focus") ||
             arguments.contains("--rank-keys") || arguments.contains("--viewport") || arguments.contains("--roles") ||
-            arguments.contains("--audit") || arguments.contains("--heat")
+            arguments.contains("--audit") || arguments.contains("--heat") || arguments.contains("--search")
         if interacting {
             window.setFrameOrigin(NSPoint(x: -2400, y: -1800))
             window.acceptsMouseMovedEvents = true
@@ -79,14 +85,15 @@ private enum FlightMapRenderTest {
             RunLoop.main.run(until: Date().addingTimeInterval(0.12))
         }
         let tracking = descendants(view).compactMap { $0 as? FlightMapTrackingView }.first
-        if arguments.contains("--connections"), let tracking {
-            let point = tracking.convert(CGPoint(x: min(720, tracking.bounds.width - 20) - 28, y: 35), to: nil)
-            try click(point, in: window)
-            RunLoop.main.run(until: Date().addingTimeInterval(0.12))
-            view.layoutSubtreeIfNeeded()
-            guard descendants(view).contains(where: { $0 is NSTextField || $0 is NSTextView }) else {
+        if arguments.contains("--connections") {
+            try click(try textPoint(containing: "连接", in: view), in: window)
+            try settle(view)
+            guard descendants(view).contains(where: { $0 is FlightConnectionFindField }) else {
                 throw RenderError.controlMissing(["实时连接搜索框"])
             }
+        }
+        if arguments.contains("--search") {
+            try exerciseConnectionSearch(in: view, window: window, pickedRoute: { pickedRoute })
         }
         var hovered: (String, CGPoint)?
         if arguments.contains("--focus") {
@@ -298,10 +305,18 @@ private enum FlightMapRenderTest {
             let ranked = data.routes(for: .live)
             guard ranked.count > 1, pickedRoute == ranked[1].id else { throw RenderError.controlMissing(["排行方向键"]) }
         }
-        guard let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) else {
-            throw RenderError.failed
+        let bitmap = try view.sRGBSnapshot()
+        if dracula && !compact && (!interacting || arguments.contains("--search")) {
+            // Sample ocean at two latitudes inside the map. A background gradient
+            // can agree with the palette at one end while missing it elsewhere.
+            for latitude in [0.45, 0.72] {
+                let y = Int(latitude * Double(bitmap.pixelsHigh))
+                let water = (12..<88).filter { column in
+                    bitmap.isDraculaBackground(x: column * bitmap.pixelsWide / 100, y: y)
+                }
+                guard water.count >= 10 else { throw RenderError.controlMissing(["地图海洋底色 #282A36"]) }
+            }
         }
-        view.cacheDisplay(in: view.bounds, to: bitmap)
         guard bitmap.pixelsWide >= Int(surfaceSize.width), bitmap.pixelsHigh >= Int(surfaceSize.height),
               let image = bitmap.representation(using: .png, properties: [:]) else {
             throw RenderError.failed
@@ -314,8 +329,8 @@ private enum FlightMapRenderTest {
         }
         if arguments.contains("--connections"), !panel,
            let first = data.activity?.connections(on: data.live).first {
-            try click(NSPoint(x: surfaceSize.width - 95, y: surfaceSize.height - 235), in: window)
-            RunLoop.main.run(until: Date().addingTimeInterval(0.12))
+            try click(try textPointCaseInsensitive(containing: first.destination, in: view), in: window)
+            try settle(view)
             guard pickedRoute == first.routeID else { throw RenderError.controlMissing(["选择连接对应的线路"]) }
         }
         print("Flight map render passed: \(output)")
@@ -342,6 +357,141 @@ private enum FlightMapRenderTest {
             }
         }
         return nil
+    }
+
+    @MainActor
+    private static func exerciseConnectionSearch(in view: NSView, window: NSWindow,
+                                                 pickedRoute: () -> String?) throws {
+        guard let field = connectionSearchField(in: view) else {
+            throw RenderError.controlMissing(["常驻实时连接搜索框"])
+        }
+
+        try enter("research", in: field, window: window)
+        try settle(view)
+        try requireScene(["shared": 55], in: view, purpose: "按规则组过滤")
+        try requireRows(containing: ["docs.example:443"], excluding: ["video.example:443", "ordinary.example:443"],
+                        in: view, purpose: "按规则组打开匹配连接")
+
+        try enter("203.0.113.10", in: connectionSearchField(in: view), window: window)
+        try settle(view)
+        try requireScene(["shared": 55], in: view, purpose: "按解析 IP 过滤")
+        try requireRows(containing: ["docs.example:443"], excluding: ["video.example:443"],
+                        in: view, purpose: "解析 IP 对应连接")
+
+        // Both docs and video use the same route. The filtered route weight must
+        // contain only docs, proving that route membership did not widen the scope.
+        try enter("docs.example", in: connectionSearchField(in: view), window: window)
+        try settle(view)
+        try requireScene(["shared": 55], in: view, purpose: "共享线路连接级过滤")
+        try requireRows(containing: ["docs.example:443"], excluding: ["video.example:443"],
+                        in: view, purpose: "共享线路只显示命中连接")
+
+        try click(try regexTogglePoint(in: view), in: window)
+        try settle(view)
+        guard connectionSearchField(in: view)?.placeholderString?.contains("正则表达式") == true else {
+            throw RenderError.controlMissing(["正则搜索状态"])
+        }
+        try enter(#"^video\.example:443$"#, in: connectionSearchField(in: view), window: window)
+        try settle(view)
+        try requireScene(["shared": 11], in: view, purpose: "正则过滤")
+        try requireRows(containing: ["video.example:443"], excluding: ["docs.example:443"],
+                        in: view, purpose: "正则连接结果")
+
+        try enter("[", in: connectionSearchField(in: view), window: window)
+        try settle(view)
+        try requireScene([:], in: view, purpose: "无效正则清空投影")
+        try requireText("正则表达式无效", in: view, purpose: "无效正则提示")
+
+        try enter(#"^absent\.example$"#, in: connectionSearchField(in: view), window: window)
+        try settle(view)
+        try requireScene([:], in: view, purpose: "无匹配清空投影")
+        try requireText("没有匹配", in: view, purpose: "无匹配提示")
+
+        try enter("", in: connectionSearchField(in: view), window: window)
+        try settle(view)
+        try requireScene(["shared": 5_499, "ordinary": 4_888], in: view, purpose: "清除搜索恢复线路")
+
+        try click(try regexTogglePoint(in: view), in: window)
+        try settle(view)
+        try enter("RuleSet", in: connectionSearchField(in: view), window: window)
+        try settle(view)
+        try requireScene(["shared": 55], in: view, purpose: "选择前过滤")
+        try click(try textPointCaseInsensitive(containing: "docs.example:443", in: view), in: window)
+        try settle(view)
+        guard pickedRoute() == "shared",
+              descendants(view).compactMap({ $0 as? FlightMapTrackingView }).first?.preferred == "shared" else {
+            throw RenderError.controlMissing(["选择搜索结果并固定线路高亮"])
+        }
+    }
+
+    private static func connectionSearchField(in view: NSView) -> FlightConnectionFindField? {
+        descendants(view).compactMap { $0 as? FlightConnectionFindField }.first(where: { !$0.isHidden })
+    }
+
+    private static func regexTogglePoint(in view: NSView) throws -> NSPoint {
+        guard let field = connectionSearchField(in: view) else {
+            throw RenderError.controlMissing(["正则切换旁的实时连接搜索框"])
+        }
+        // The SwiftUI toggle is the next HStack item after this AppKit-backed
+        // field. Anchor the native event to the field instead of a window pixel.
+        return field.convert(NSPoint(x: field.bounds.maxX + 34, y: field.bounds.midY), to: nil)
+    }
+
+    @MainActor
+    private static func enter(_ text: String, in field: FlightConnectionFindField?, window: NSWindow) throws {
+        guard let field else { throw RenderError.controlMissing(["实时连接搜索框"]) }
+        guard window.makeFirstResponder(field) else { throw RenderError.controlMissing(["搜索框焦点"]) }
+        field.selectText(nil)
+        guard let editor = field.currentEditor() as? NSTextView else {
+            throw RenderError.controlMissing(["搜索框原生编辑器"])
+        }
+        let length = (editor.string as NSString).length
+        editor.setSelectedRange(NSRange(location: 0, length: length))
+        editor.insertText(text, replacementRange: editor.selectedRange())
+        field.sendAction(field.action, to: field.target)
+    }
+
+    @MainActor
+    private static func settle(_ view: NSView, for interval: TimeInterval = 0.22) throws {
+        RunLoop.main.run(until: Date().addingTimeInterval(interval))
+        view.layoutSubtreeIfNeeded()
+    }
+
+    @MainActor
+    private static func requireScene(_ expected: [String: Double], in view: NSView, purpose: String) throws {
+        var actual: [String: Double]?
+        for _ in 0..<20 {
+            view.layoutSubtreeIfNeeded()
+            actual = descendants(view).compactMap({ $0 as? FlightMapTrackingView }).first?.scene.map {
+                Dictionary(uniqueKeysWithValues: $0.drawings.map { ($0.id, $0.weight) })
+            }
+            if let actual, actual.count == expected.count,
+               expected.allSatisfy({ id, weight in abs((actual[id] ?? -.infinity) - weight) < 0.001 }) {
+                return
+            }
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        }
+        guard let actual else {
+            throw RenderError.controlMissing(["\(purpose)：地图场景"])
+        }
+        throw RenderError.controlMissing(["\(purpose)：线路和速率 \(actual)"])
+    }
+
+    private static func requireRows(containing included: [String], excluding excluded: [String],
+                                    in view: NSView, purpose: String) throws {
+        let text = try recognizedText(in: renderedBitmap(view))
+        let compact = text.filter { !$0.isWhitespace }.lowercased()
+        guard included.allSatisfy({ compact.contains($0.lowercased()) }),
+              excluded.allSatisfy({ !compact.contains($0.lowercased()) }) else {
+            throw RenderError.controlMissing(["\(purpose)：\(text)"])
+        }
+    }
+
+    private static func requireText(_ expected: String, in view: NSView, purpose: String) throws {
+        let text = try recognizedText(in: renderedBitmap(view))
+        guard text.filter({ !$0.isWhitespace }).contains(expected.filter({ !$0.isWhitespace })) else {
+            throw RenderError.controlMissing(["\(purpose)：\(text)"])
+        }
     }
 
     private static func roleCalloutPoint(anchor: CGPoint, size: CGSize, verticalOffset: CGFloat,
@@ -386,6 +536,17 @@ private enum FlightMapRenderTest {
     private static func textPoint(containing text: String, in view: NSView) throws -> NSPoint {
         let bitmap = try renderedBitmap(view)
         guard let row = try recognizedRows(in: bitmap).first(where: { $0.text.contains(text) }) else {
+            throw RenderError.controlMissing(["可点击文字 \(text)"])
+        }
+        return NSPoint(x: view.bounds.minX + row.box.midX * view.bounds.width,
+                       y: view.bounds.minY + row.box.midY * view.bounds.height)
+    }
+
+    private static func textPointCaseInsensitive(containing text: String, in view: NSView) throws -> NSPoint {
+        let bitmap = try renderedBitmap(view)
+        guard let row = try recognizedRows(in: bitmap).first(where: {
+            $0.text.localizedCaseInsensitiveContains(text)
+        }) else {
             throw RenderError.controlMissing(["可点击文字 \(text)"])
         }
         return NSPoint(x: view.bounds.minX + row.box.midX * view.bounds.width,
@@ -495,6 +656,46 @@ private enum FlightMapRenderTest {
                  "bytes":{"up":20,"down":200},"recent":{"up":2,"down":20}},
                 {"id":"unmatched","routeID":"unmatched","destination":"ordinary.example:443","network":"TCP","rule":"GeoSite",
                  "bytes":{"up":300,"down":3000},"recent":{"up":30,"down":300}}
+            ]
+        }
+    }
+    """#
+
+    private static let searchDocument = #"""
+    {
+        "generatedAt":"2026-12-01T03:00:00Z","online":true,"preferredOriginID":"CN",
+        "live":[
+            {"id":"shared","chain":"共享入口 → 共享出口","hops":["共享入口","共享出口"],
+             "entry":{"id":"JP","name":"Japan"},"exit":{"id":"US","name":"United States"},
+             "target":{"id":"DE","name":"Germany"},"downloadBytes":999999,"uploadBytes":99999,
+             "activeConnections":9,"recent":{"up":999,"down":9999}},
+            {"id":"ordinary","chain":"普通入口 → 普通出口","hops":["普通入口","普通出口"],
+             "entry":{"id":"SG","name":"Singapore"},"exit":{"id":"AU","name":"Australia"},
+             "target":{"id":"GB","name":"United Kingdom"},"downloadBytes":888888,"uploadBytes":88888,
+             "activeConnections":8,"recent":{"up":888,"down":8888}}
+        ],
+        "activity":{
+            "since":"2026-12-01T02:59:00Z","intervalSeconds":2,"coreMeter":true,
+            "total":{"active":3,"observed":{"up":160,"down":1600},"recent":{"up":15,"down":150}},
+            "links":[
+                {"name":"共享入口","active":2,"observed":{"up":130,"down":1300},"recent":{"up":12,"down":120}},
+                {"name":"共享出口","active":2,"observed":{"up":130,"down":1300},"recent":{"up":12,"down":120}},
+                {"name":"普通入口","active":1,"observed":{"up":30,"down":300},"recent":{"up":3,"down":30}},
+                {"name":"普通出口","active":1,"observed":{"up":30,"down":300},"recent":{"up":3,"down":30}}
+            ],
+            "connections":[
+                {"id":"docs","routeID":"shared","destination":"docs.example:443",
+                 "resolvedDestination":"203.0.113.10:443","network":"TCP","process":"Safari",
+                 "rule":"RuleSet","ruleGroup":"research","inbound":"TUN",
+                 "bytes":{"up":100,"down":1000},"recent":{"up":10,"down":100}},
+                {"id":"video","routeID":"shared","destination":"video.example:443",
+                 "resolvedDestination":"203.0.113.11:443","network":"UDP","process":"Player",
+                 "rule":"GeoSite","ruleGroup":"video","inbound":"TUN",
+                 "bytes":{"up":30,"down":300},"recent":{"up":2,"down":20}},
+                {"id":"ordinary","routeID":"ordinary","destination":"ordinary.example:80",
+                 "resolvedDestination":"198.51.100.20:80","network":"TCP","process":"curl",
+                 "rule":"MATCH","inbound":"TUN",
+                 "bytes":{"up":30,"down":300},"recent":{"up":3,"down":30}}
             ]
         }
     }

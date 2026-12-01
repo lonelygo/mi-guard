@@ -125,7 +125,7 @@ struct FlightPinnedEvidence: View {
                 Spacer()
                 Text("合计速率")
             }
-            .font(.caption2.weight(.medium)).foregroundColor(.secondary)
+            .font(.caption2.weight(.medium)).flightSecondaryText()
             ForEach(hosts.prefix(3)) { host in
                 if selectablePolicies.isEmpty {
                     targetRow(host, interval: interval)
@@ -147,7 +147,7 @@ struct FlightPinnedEvidence: View {
                 Text(verbatim: host.id).font(.callout).lineLimit(1).truncationMode(.middle)
                 let network = host.busiest.network ?? ""
                 Text(verbatim: host.count == 1 ? network : "\(host.count) 条 · 最快 \(network) \(FlightMapFormat.rate(host.busiest.recent.total, seconds: interval))")
-                    .font(.caption2).foregroundColor(.secondary)
+                    .font(.caption2).flightSecondaryText()
             }
             Spacer(minLength: 4)
             Text(FlightMapFormat.rate(host.recent.total, seconds: interval))
@@ -176,16 +176,16 @@ struct FlightPinnedEvidence: View {
                 routeEvidence(group: group, base: baseContext)
                 if horizon == .live {
                     Text("切换到今天、本周或本月，可查看该组保留的决策记录。")
-                        .font(.caption2).foregroundColor(.secondary)
+                        .font(.caption2).flightSecondaryText()
                 } else {
                     decisionEvidence(group: group)
                 }
             } else if options.isEmpty {
                 Text("当前配置没有可用于归属的纳管组。")
-                    .font(.caption).foregroundColor(.secondary)
+                    .font(.caption).flightSecondaryText()
             } else {
                 Text(attributionPrompt)
-                    .font(.caption).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
+                    .font(.caption).flightSecondaryText().fixedSize(horizontal: false, vertical: true)
             }
             missingEvidence(relevantMissing(baseContext, group: group))
             if actionsAvailable, requestAction != nil { actionControls }
@@ -212,7 +212,7 @@ struct FlightPinnedEvidence: View {
             }
             if actionCandidates.isEmpty {
                 Text("当前 fresh 实时路径没有可由帮助程序验证的操作组。")
-                    .font(.caption).foregroundColor(.secondary)
+                    .font(.caption).flightSecondaryText()
             } else {
                 Button("打开测速与切换计划…") {
                     if let actionGroup { requestAction?(actionGroup) }
@@ -220,7 +220,7 @@ struct FlightPinnedEvidence: View {
                     .disabled(actionGroup == nil)
             }
             Text("这里只先展示预算与目标预览；选择节点后仍需再次确认，绝不自动应用。")
-                .font(.caption2).foregroundColor(.secondary)
+                .font(.caption2).flightSecondaryText()
         }
     }
 
@@ -257,10 +257,10 @@ struct FlightPinnedEvidence: View {
                                    value: matched.isEmpty ? "无样本" : FlightMapFormat.rate(matchDown, seconds: interval))
                 } else if automaticGroups.contains(group) {
                     Text("等待前置组的流量样本。")
-                        .font(.caption2).foregroundColor(.secondary)
+                        .font(.caption2).flightSecondaryText()
                 } else {
                     Text("以下测速参考来自单独选定的组。")
-                        .font(.caption2).foregroundColor(.secondary)
+                        .font(.caption2).flightSecondaryText()
                 }
             }
         }
@@ -277,7 +277,7 @@ struct FlightPinnedEvidence: View {
                     let verified = current.verified.map { $0 ? "已验证" : "验证未通过" } ?? "验证状态未知"
                     evidenceHeader("纳管组当前前置", value: current.node ?? "未知")
                     Text([current.provider, current.scope, managed.mode, verified].compactMap { $0 }.joined(separator: " · "))
-                        .font(.caption2).foregroundColor(.secondary)
+                        .font(.caption2).flightSecondaryText()
                 }
                 if let benchmark = managed.benchmark {
                     let exactPath = FlightEvidenceAttribution.isExactCurrentPath(route, horizon: horizon,
@@ -294,7 +294,7 @@ struct FlightPinnedEvidence: View {
                             .fixedSize(horizontal: false, vertical: true)
                         Spacer(minLength: 0)
                     }
-                    .font(.caption2).foregroundColor(.secondary)
+                    .font(.caption2).flightSecondaryText()
                     .help("测速参数指纹：\(benchmark.profile)")
                     if let delay = benchmark.httpDelayMs {
                         let value = benchmark.measuredAt
@@ -304,13 +304,13 @@ struct FlightPinnedEvidence: View {
                     }
                     if !exactPath {
                         Text("参考值来自该组当前选用的节点。")
-                            .font(.caption2).foregroundColor(.secondary)
+                            .font(.caption2).flightSecondaryText()
                     }
                 }
             }
         } else {
             Text("该组没有可对应到当前路径的测速或节点证据。")
-                .font(.caption).foregroundColor(.secondary)
+                .font(.caption).flightSecondaryText()
         }
     }
 
@@ -323,11 +323,11 @@ struct FlightPinnedEvidence: View {
                 Text("组决策").font(.caption.weight(.semibold))
                 Spacer()
                 Text("自动切换 \(decisions.retainedAutomaticSwitchCount) 次")
-                    .font(.caption2.monospacedDigit()).foregroundColor(.secondary)
+                    .font(.caption2.monospacedDigit()).flightSecondaryText()
             }
             if decisions.items.isEmpty {
                 Text(decisions.retainedCount == 0 ? "所选时段没有保留的该组决策。" : "该组决策明细未知。")
-                    .font(.caption).foregroundColor(.secondary)
+                    .font(.caption).flightSecondaryText()
             } else {
                 ForEach(visibleItems) { item in
                     VStack(alignment: .leading, spacing: 2) {
@@ -336,7 +336,7 @@ struct FlightPinnedEvidence: View {
                             Spacer()
                             Text("\(FlightEvidenceFormat.source(item.source)) · \(FlightEvidenceFormat.action(item.action))")
                         }
-                        .font(.caption2).foregroundColor(.secondary)
+                        .font(.caption2).flightSecondaryText()
                         if item.before != nil || item.after != nil {
                             Text("\(item.before ?? "未知") → \(item.after ?? "未知")")
                                 .font(.caption.weight(.medium)).lineLimit(2)
@@ -345,7 +345,7 @@ struct FlightPinnedEvidence: View {
                                            item.reason.map { "原因：\($0)" }]
                             .compactMap { $0 }.joined(separator: " · ")
                         if !explanation.isEmpty {
-                            Text(verbatim: explanation).font(.caption2).foregroundColor(.secondary)
+                            Text(verbatim: explanation).font(.caption2).flightSecondaryText()
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                     }
@@ -361,7 +361,7 @@ struct FlightPinnedEvidence: View {
             let retained = decisions.retainedCount.map(String.init) ?? "未知"
             Text("保留记录 \(retained) 条 · 已取回 \(decisions.items.count) 条 · 当前显示 \(visibleItems.count) 条"
                  + (decisions.truncated ? " · 已截断" : ""))
-                .font(.caption2).foregroundColor(.secondary)
+                .font(.caption2).flightSecondaryText()
         } else {
             evidenceStatus("正在读取该组的独立历史证据…", progress: controller.loadingRequest == scopedRequest)
         }
@@ -370,7 +370,7 @@ struct FlightPinnedEvidence: View {
     @ViewBuilder private func missingEvidence(_ rows: [FlightEvidenceContext.Missing]) -> some View {
         ForEach(rows.prefix(2)) { row in
             Text(row.message ?? "\(row.scope)：\(row.code)")
-                .font(.caption2).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
+                .font(.caption2).flightSecondaryText().fixedSize(horizontal: false, vertical: true)
         }
     }
 
@@ -386,7 +386,7 @@ struct FlightPinnedEvidence: View {
 
     private func evidenceHeader(_ title: String, value: String) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 7) {
-            Text(title).foregroundColor(.secondary)
+            Text(title).flightSecondaryText()
             Spacer(minLength: 4)
             Text(verbatim: value).foregroundColor(.primary).multilineTextAlignment(.trailing)
         }
@@ -396,7 +396,7 @@ struct FlightPinnedEvidence: View {
     private func evidenceStatus(_ title: String, progress: Bool) -> some View {
         HStack(spacing: 7) {
             if progress { ProgressView().controlSize(.small) }
-            Text(title).font(.caption).foregroundColor(.secondary)
+            Text(title).font(.caption).flightSecondaryText()
         }
     }
 

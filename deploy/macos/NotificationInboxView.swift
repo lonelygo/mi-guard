@@ -9,7 +9,7 @@ struct NotificationInboxView: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("通知记录").font(.system(size: 26, weight: .semibold))
                     Text("保留最近 \(NotificationInboxStore.retentionLimit) 条已投递通知")
-                        .font(.callout).foregroundColor(.secondary)
+                        .font(.callout).flightSecondaryText()
                 }
                 Spacer()
                 Button(action: controller.refreshNotifications) {
@@ -24,7 +24,7 @@ struct NotificationInboxView: View {
                     LazyVStack(alignment: .leading, spacing: 12) {
                         if let problem = controller.notificationProblem {
                             Label(problem, systemImage: "exclamationmark.triangle")
-                                .font(.callout).foregroundColor(.secondary)
+                                .font(.callout).flightSecondaryText()
                                 .dashboardCard(12)
                         }
                         if controller.notificationRecords.isEmpty {
@@ -63,6 +63,7 @@ private struct NotificationRecordCard: View {
     let expanded: Bool
     let toggle: () -> Void
     let openDestination: () -> Void
+    @Environment(\.flightUsesDracula) private var usesDracula
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -77,15 +78,15 @@ private struct NotificationRecordCard: View {
                             Text(verbatim: record.title).font(.headline).lineLimit(2)
                             Spacer(minLength: 8)
                             Text(verbatim: relativeTime)
-                                .font(.caption.monospacedDigit()).foregroundColor(.secondary)
+                                .font(.caption.monospacedDigit()).flightSecondaryText()
                         }
                         if !expanded {
                             Text(verbatim: record.body)
-                                .font(.callout).foregroundColor(.secondary).lineLimit(2)
+                                .font(.callout).flightSecondaryText().lineLimit(2)
                         }
                     }
                     Image(systemName: expanded ? "chevron.up" : "chevron.down")
-                        .font(.caption.weight(.semibold)).foregroundColor(.secondary)
+                        .font(.caption.weight(.semibold)).flightSecondaryText()
                         .padding(.top, 4)
                 }
                 .padding(15)
@@ -106,7 +107,7 @@ private struct NotificationRecordCard: View {
                                 .lineLimit(1).truncationMode(.middle).help(configPath)
                         }
                     }
-                    .font(.caption).foregroundColor(.secondary)
+                    .font(.caption).flightSecondaryText()
                     if record.decisionID != nil {
                         Button(action: openDestination) {
                             Label("查看此次线路选用", systemImage: "arrow.triangle.branch")
@@ -117,7 +118,9 @@ private struct NotificationRecordCard: View {
                 .padding(15)
             }
         }
-        .background(RoundedRectangle(cornerRadius: 11).fill(DashboardStyle.card))
+        .background(RoundedRectangle(cornerRadius: 11).fill(
+            usesDracula ? FlightAppearancePalette.surface : Color(nsColor: .controlBackgroundColor)
+        ))
         .overlay(
             RoundedRectangle(cornerRadius: 11)
                 .strokeBorder(expanded ? tint.opacity(0.58) : Color(nsColor: .separatorColor).opacity(0.6),

@@ -15,7 +15,7 @@ struct ManagedRoutesCard: View {
             }
             if groups.isEmpty {
                 Text("当前配置没有纳管线路。知情的普通组决策仍会显示在线路选用页。")
-                    .font(.callout).foregroundColor(.secondary)
+                    .font(.callout).flightSecondaryText()
             } else {
                 ForEach(groups, id: \.name) { group in
                     let latest = decisions.first { $0.group == group.name }
@@ -26,15 +26,15 @@ struct ManagedRoutesCard: View {
                             VStack(alignment: .leading, spacing: 3) {
                                 Text(verbatim: group.name).font(.callout.weight(.semibold)).lineLimit(1).truncationMode(.middle)
                                 Text(verbatim: group.chain.isEmpty ? "手动策略组" : "前置组 · \(group.chain)")
-                                    .font(.caption).foregroundColor(.secondary).lineLimit(1).truncationMode(.middle)
+                                    .font(.caption).flightSecondaryText().lineLimit(1).truncationMode(.middle)
                             }
                             Spacer(minLength: 4)
                             VStack(alignment: .trailing, spacing: 3) {
                                 Text(verbatim: group.node.isEmpty ? "尚无观测" : group.node)
                                     .font(.callout.weight(.medium)).lineLimit(1).truncationMode(.middle)
-                                Text(verbatim: observedSpan(group)).font(.caption.monospacedDigit()).foregroundColor(.secondary)
+                                Text(verbatim: observedSpan(group)).font(.caption.monospacedDigit()).flightSecondaryText()
                             }
-                            Image(systemName: "chevron.right").font(.caption).foregroundColor(.secondary)
+                            Image(systemName: "chevron.right").font(.caption).flightSecondaryText()
                         }.contentShape(Rectangle())
                     }.buttonStyle(.plain)
                 }
@@ -65,13 +65,13 @@ struct DecisionHistoryPanel: View {
                     Label("近期决策", systemImage: "clock.arrow.circlepath").font(.headline)
                     Spacer()
                     Text(decisions.isEmpty ? "暂无记录" : "\(decisions.count) 条")
-                        .font(.caption.monospacedDigit()).foregroundColor(.secondary)
+                        .font(.caption.monospacedDigit()).flightSecondaryText()
                 }
             }
             if historyExpanded {
                 if decisions.isEmpty {
                     Text("完成一次测速判断后，这里会显示保持、切换、跳过和失败的证据。")
-                        .font(.callout).foregroundColor(.secondary)
+                        .font(.callout).flightSecondaryText()
                 } else {
                     ForEach(decisions) { decision in
                         Button { onDecision(decision.id) } label: {
@@ -80,13 +80,13 @@ struct DecisionHistoryPanel: View {
                                     .foregroundColor(DecisionAppearance.color(decision.action)).frame(width: 17)
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(verbatim: decision.group).font(.callout.weight(.medium)).lineLimit(1).truncationMode(.middle)
-                                    Text(verbatim: DecisionAppearance.route(decision)).font(.caption).foregroundColor(.secondary)
+                                    Text(verbatim: DecisionAppearance.route(decision)).font(.caption).flightSecondaryText()
                                         .lineLimit(1).truncationMode(.middle)
                                 }
                                 Spacer(minLength: 4)
                                 Text(verbatim: DashboardFormat.stamp.string(from: decision.at))
-                                    .font(.caption.monospacedDigit()).foregroundColor(.secondary)
-                                Image(systemName: "chevron.right").font(.caption).foregroundColor(.secondary)
+                                    .font(.caption.monospacedDigit()).flightSecondaryText()
+                                Image(systemName: "chevron.right").font(.caption).flightSecondaryText()
                             }
                             .padding(.vertical, 3).contentShape(Rectangle())
                             .background((requestedID == decision.id || selected?.id == decision.id) ? DashboardStyle.accent.opacity(0.1) : .clear)
@@ -110,7 +110,7 @@ private struct DecisionDetailCard: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(verbatim: decision.group).font(.title3.weight(.semibold)).lineLimit(2)
                     Text(verbatim: "\(DecisionAppearance.action(decision.action)) · \(DecisionAppearance.trigger(decision.trigger)) · \(DashboardFormat.precise.string(from: decision.at))")
-                        .font(.callout).foregroundColor(.secondary)
+                        .font(.callout).flightSecondaryText()
                 }
                 Spacer()
                 if decision.source == "manual", decision.trigger != "manualSelect" {
@@ -122,11 +122,11 @@ private struct DecisionDetailCard: View {
             HStack(spacing: 7) {
                 Text(verbatim: decision.before?.isEmpty == false ? decision.before! : "未记录")
                 Image(systemName: decision.action == "kept" ? "equal" : decision.after?.isEmpty == false ? "arrow.right" : "questionmark")
-                    .foregroundColor(.secondary)
+                    .flightSecondaryText()
                 Text(verbatim: decision.after?.isEmpty == false ? decision.after! : "结果未确认").fontWeight(.semibold)
             }.font(.system(size: 17)).textSelection(.enabled)
             if let chain = decision.chain, !chain.isEmpty {
-                Text(verbatim: "验证路径  \(chain)").font(.callout).foregroundColor(.secondary).textSelection(.enabled)
+                Text(verbatim: "验证路径  \(chain)").font(.callout).flightSecondaryText().textSelection(.enabled)
             }
 
             if decision.trigger != "manualSelect" {
@@ -156,7 +156,7 @@ private struct DecisionDetailCard: View {
 
             if let recoverySummary = legacyRecoverySummary {
                 Label(recoverySummary, systemImage: "info.circle")
-                    .font(.callout).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
+                    .font(.callout).flightSecondaryText().fixedSize(horizontal: false, vertical: true)
             }
 
             if decision.trigger == "manualSelect" {
@@ -166,7 +166,7 @@ private struct DecisionDetailCard: View {
                         Text(verbatim: member.node).font(.callout)
                         Spacer()
                         Text(DecisionEvidencePresentation.validationLabel(member, recovery: false) ?? "待验证")
-                            .font(.caption).foregroundColor(.secondary)
+                            .font(.caption).flightSecondaryText()
                     }
                 }
             } else if !decision.evidence.isEmpty {
@@ -176,12 +176,12 @@ private struct DecisionDetailCard: View {
                         Label("候选证据", systemImage: "list.number").font(.headline)
                         Spacer()
                         Text("\(decision.evidence.count) 个候选")
-                            .font(.caption.monospacedDigit()).foregroundColor(.secondary)
+                            .font(.caption.monospacedDigit()).flightSecondaryText()
                     }
                 }
                 if evidenceExpanded {
                     Text(evidenceExplanation)
-                        .font(.caption).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
+                        .font(.caption).flightSecondaryText().fixedSize(horizontal: false, vertical: true)
                     let maximum = max(decision.evidence.compactMap(\.mbps).filter { $0.isFinite && $0 > 0 }.max() ?? 0,
                                       decision.thresholdMbps ?? 0, decision.minMbps ?? 0)
                     let candidates = DecisionEvidencePresentation.displayOrder(decision.evidence)
@@ -203,10 +203,10 @@ private struct DecisionDetailCard: View {
                             .foregroundColor(DecisionAppearance.color(follower.action)).frame(width: 16)
                         Text(verbatim: follower.group).font(.callout.weight(.medium))
                         Text(verbatim: DecisionAppearance.route(before: follower.before, after: follower.after, action: follower.action))
-                            .font(.callout).foregroundColor(.secondary).lineLimit(1).truncationMode(.middle)
+                            .font(.callout).flightSecondaryText().lineLimit(1).truncationMode(.middle)
                         Spacer()
                         Text(verbatim: follower.reason?.isEmpty == false ? follower.reason! : "未记录额外原因")
-                            .font(.caption).foregroundColor(.secondary)
+                            .font(.caption).flightSecondaryText()
                     }
                 }
             }
@@ -215,7 +215,7 @@ private struct DecisionDetailCard: View {
             HStack(alignment: .top, spacing: 8) {
                 Text("判断说明").font(.callout.weight(.medium))
                 Text(verbatim: decision.reason?.isEmpty == false ? decision.reason! : "未记录额外原因")
-                    .font(.callout).foregroundColor(.secondary).textSelection(.enabled)
+                    .font(.callout).flightSecondaryText().textSelection(.enabled)
             }
         }.dashboardCard()
     }
@@ -258,7 +258,7 @@ private struct DecisionDetailCard: View {
 
     private func decisionMetric(_ title: String, _ value: String) -> some View {
         VStack(alignment: .leading, spacing: 3) {
-            Text(title).font(.caption).foregroundColor(.secondary)
+            Text(title).font(.caption).flightSecondaryText()
             Text(verbatim: value).font(.callout.weight(.medium)).monospacedDigit()
         }
     }
@@ -290,7 +290,7 @@ private struct CandidateEvidenceRow: View {
                     .lineLimit(1).truncationMode(.middle)
                 Spacer(minLength: 4)
                 if latency > 0 || (latency == 0 && (candidate.attempts ?? 0) >= 2) {
-                    Text(verbatim: "\(latency) ms").font(.caption.monospacedDigit()).foregroundColor(.secondary)
+                    Text(verbatim: "\(latency) ms").font(.caption.monospacedDigit()).flightSecondaryText()
                 }
                 Text(verbatim: speed.map { (recovery ? "历史 " : "") + "\(DashboardFormat.number($0)) Mbps" } ?? "—")
                     .font(.callout.monospacedDigit()).foregroundColor(speed == nil ? Color(nsColor: .systemRed) : .primary)
@@ -308,7 +308,7 @@ private struct CandidateEvidenceRow: View {
                     }
                 }.frame(height: 6).accessibilityHidden(true)
             }
-            Text(verbatim: methodLabel).font(.caption).foregroundColor(.secondary)
+            Text(verbatim: methodLabel).font(.caption).flightSecondaryText()
         }
         .padding(.vertical, 3)
         .accessibilityElement(children: .combine)

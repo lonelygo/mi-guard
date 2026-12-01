@@ -1,9 +1,19 @@
 import SwiftUI
 
 enum FlightMapStyle {
-    static let cyan = Color(red: 0.18, green: 0.77, blue: 0.94)
-    static let teal = Color(red: 0.20, green: 0.84, blue: 0.69)
-    static let violet = Color(red: 0.70, green: 0.43, blue: 0.98)
+    static let cyan = adaptive(dark: FlightAppearancePalette.cyan,
+                               light: NSColor(srgbRed: 0.025, green: 0.43, blue: 0.62, alpha: 1))
+    static let teal = adaptive(dark: FlightAppearancePalette.green,
+                               light: NSColor(srgbRed: 0.0, green: 0.47, blue: 0.36, alpha: 1))
+    static let violet = adaptive(dark: FlightAppearancePalette.purple,
+                                 light: NSColor(srgbRed: 0.49, green: 0.22, blue: 0.72, alpha: 1))
+
+    private static func adaptive(dark: Color, light: NSColor) -> Color {
+        let darkColor = NSColor(dark)
+        return Color(nsColor: NSColor(name: nil) { appearance in
+            appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? darkColor : light
+        })
+    }
 }
 
 struct FlightMapEmptyState: Equatable {
@@ -51,21 +61,6 @@ struct FlightMapEmptyState: Equatable {
     }
 }
 
-private final class FlightAuditCache: ObservableObject {
-    private var source: FlightMapData?
-    private var filtered: FlightMapData?
-
-    func projection(_ frame: FlightMapData) -> FlightMapData {
-        if source == frame, let filtered { return filtered }
-        let projected = frame.matchAuditProjection()
-        source = frame
-        filtered = projected
-        return projected
-    }
-
-    func clear() { source = nil; filtered = nil }
-}
-
 struct FlightMapView: View {
     let data: FlightMapData
     let sampleFresh: Bool
@@ -84,9 +79,11 @@ struct FlightMapView: View {
     @SwiftUI.State private var focusedHop: String?
     @SwiftUI.State private var choosingOrigin = false
     @SwiftUI.State private var matchOnly = false
+    @SwiftUI.State private var searchText = ""
+    @SwiftUI.State private var query = FlightConnectionSearchQuery("")
+    @SwiftUI.State private var filtered: (scope: FlightFilterRequest.Scope, frame: FlightMapData, error: String?)?
     @SwiftUI.State private var actionPresentation: FlightActionPresentation?
     @SwiftUI.State private var evidenceRefreshRevision = 0
-    @StateObject private var auditCache = FlightAuditCache()
     @FocusState private var rankingFocused: Bool
     @SwiftUI.State private var viewport = FlightViewport()
     @AppStorage("flightMap.originID") private var originID = ""
@@ -101,30 +98,50 @@ struct FlightMapView: View {
     }
 
     var body: some View {
-        let frame = horizon == .live && matchOnly ? auditCache.projection(data) : data
+        let request = horizon == .live && (matchOnly || !query.isEmpty)
+            ? FlightFilterRequest(frame: data, query: query, matchOnly: matchOnly) : nil
+        // An incoming sample can reuse the preceding result while it is filtered.
+        // A changed search or a restarted observer cannot reuse those rows.
+        let current = request?.scope == filtered?.scope ? filtered : nil
+        let frame = current?.frame ?? data
         let routes = frame.routes(for: horizon, now: frame.generatedAt ?? Date(), hop: focusedHop)
         let origin = data.origin(selectedID: originID.isEmpty ? nil : originID)
         VStack(alignment: .leading, spacing: 10) {
             controls(origin: origin)
-            GeometryReader { geometry in
-                map(routes: routes, activity: horizon == .live ? frame.activity : nil, origin: origin, size: geometry.size)
+            if horizon == .live {
+                searchBar(matches: current?.frame.activity?.usage(for: focusedHop)?.active,
+                          error: query.errorDescription ?? current?.error)
             }
+            GeometryReader { geometry in
+                if request != nil && current == nil {
+                    ProgressView("正在筛选实时连接…").frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    map(routes: routes, activity: horizon == .live ? frame.activity : nil, origin: origin,
+                        size: geometry.size, searchError: current?.error ?? query.errorDescription)
+                }
+            }
+        }
+        .task(id: request) {
+            guard let request else { filtered = nil; return }
+            let work = Task.detached(priority: .userInitiated) {
+                request.frame.connectionProjection(matching: request.query, matchOnly: request.matchOnly)
+            }
+            let result = await withTaskCancellationHandler(operation: { await work.value }, onCancel: { work.cancel() })
+            guard !Task.isCancelled else { return }
+            filtered = (request.scope, result.frame, result.error)
         }
         .onAppear { reconcile(routes) }
         .onChange(of: routes.map(\.id)) { _ in reconcile(routes) }
-        .onChange(of: horizon) { _ in resetFocus(); showConnections = false; viewport.reset(); auditCache.clear() }
+        .onChange(of: horizon) { _ in resetFocus(); showConnections = false; viewport.reset(); filtered = nil }
         .onChange(of: originID) { _ in resetFocus(); viewport.reset() }
         .onChange(of: focusedHop) { _ in resetFocus() }
-        .onChange(of: matchOnly) { enabled in
-            resetFocus()
-            if !enabled { auditCache.clear() }
-        }
+        .onChange(of: matchOnly) { _ in resetFocus() }
         .onChange(of: showConnections) { open in
             mapHover = nil
             listHover = nil
             if open { rankingExpanded = false; pinnedID = nil }
         }
-        .onDisappear { resetFocus(); auditCache.clear() }
+        .onDisappear { resetFocus(); filtered = nil }
         .sheet(item: $actionPresentation) { presentation in
             FlightActionSheet(
                 source: presentation.source,
@@ -144,10 +161,6 @@ struct FlightMapView: View {
             }
             .pickerStyle(.segmented).frame(maxWidth: 330)
             Spacer(minLength: 8)
-            if horizon == .live {
-                Toggle("仅看 MATCH", isOn: $matchOnly).toggleStyle(.button).controlSize(.small)
-                    .help("只统计命中兜底规则的业务连接")
-            }
             Toggle("显示目标", isOn: $showTargets).toggleStyle(.switch).controlSize(.small)
                 .help("显示已定位的目标地区")
             Button { choosingOrigin.toggle() } label: {
@@ -160,7 +173,36 @@ struct FlightMapView: View {
         }
     }
 
-    private func map(routes: [FlightRoute], activity: FlightActivity?, origin: FlightPlace?, size: CGSize) -> some View {
+    private func searchBar(matches: Int?, error: String?) -> some View {
+        HStack(spacing: 9) {
+            FlightSearchField(text: Binding(get: { searchText }, set: { updateSearch($0, regex: query.usesRegularExpression) }),
+                              regex: query.usesRegularExpression)
+                .frame(minWidth: 135, maxWidth: 440).frame(height: 24)
+            Toggle("正则", isOn: Binding(get: { query.usesRegularExpression }, set: { updateSearch(searchText, regex: $0) }))
+                .toggleStyle(.button).controlSize(.small).help("使用不区分大小写的正则表达式")
+            if let error {
+                Label(error, systemImage: "exclamationmark.circle").foregroundColor(.orange).font(.caption)
+                    .lineLimit(1).help(error)
+            } else if !query.isEmpty, let matches {
+                Text("匹配 \(matches) 条连接").font(.caption.monospacedDigit()).foregroundColor(.secondary)
+                    .fixedSize()
+            }
+            Spacer(minLength: 0)
+            Toggle("仅看 MATCH", isOn: $matchOnly).toggleStyle(.button).controlSize(.small)
+                .fixedSize().help("只统计命中兜底规则的业务连接")
+        }
+    }
+
+    private func updateSearch(_ text: String, regex: Bool) {
+        let next = FlightConnectionSearchQuery(text, regularExpression: regex)
+        if query.isEmpty && !next.isEmpty { showConnections = true }
+        searchText = text
+        query = next
+        resetFocus()
+    }
+
+    private func map(routes: [FlightRoute], activity: FlightActivity?, origin: FlightPlace?, size: CGSize,
+                     searchError: String?) -> some View {
         let live = horizon == .live
         let auditing = live && matchOnly
         let heat = !live && showTargets && !routes.isEmpty ? FlightTargetHeat(routes: routes) : nil
@@ -171,7 +213,10 @@ struct FlightMapView: View {
         let effectiveID = showConnections ? nil : (pinnedID ?? listHover ?? mapHover)
         let subject = routes.first { $0.id == effectiveID }
         let selected = routes.first { $0.id == selectedRouteID }
-        let empty = auditing && routes.isEmpty && data.online
+        let empty = live && !query.isEmpty && routes.isEmpty && data.online
+            ? FlightMapEmptyState(symbol: "magnifyingglass", title: searchError ?? "没有匹配的实时连接",
+                                  detail: searchError == nil ? "可以更换关键词、清空搜索或调整筛选范围。" : "请调整表达式，或切回普通搜索。")
+            : auditing && routes.isEmpty && data.online
             ? FlightMapEmptyState(symbol: "line.3.horizontal.decrease.circle", title: "当前范围没有 MATCH 连接",
                                   detail: "新连接命中兜底规则后会自动出现在这里。")
             : FlightMapEmptyState.resolve(routes: routes, origin: origin, showTargets: showTargets,
@@ -188,7 +233,8 @@ struct FlightMapView: View {
                             },
                             select: { id in pin(id) })
             if let activity {
-                FlightActivityStrip(activity: activity, interval: interval ?? 0, matchOnly: auditing, hop: $focusedHop, showingConnections: $showConnections)
+                FlightActivityStrip(activity: activity, interval: interval ?? 0, filtered: auditing || !query.isEmpty,
+                                    hop: $focusedHop, showingConnections: $showConnections)
                     .frame(maxWidth: min(720, size.width - 20))
                     .padding([.top, .horizontal], 10)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -213,13 +259,15 @@ struct FlightMapView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
             if showConnections, let activity {
-                FlightConnectionsInspector(activity: activity, interval: interval ?? 0, routes: routes, close: { showConnections = false }) { id in
+                FlightConnectionsInspector(activity: activity, interval: interval ?? 0, routes: routes,
+                                           emptyText: searchError ?? (query.isEmpty ? "当前线路没有活跃连接" : "没有匹配的连接"),
+                                           close: { showConnections = false }) { id in
                     showConnections = false
                     hoverPoint = nil
                     pin(id)
                 }
-                .frame(width: max(1, min(420, size.width - 24, max(295, size.width * 0.44))),
-                       height: max(90, size.height - railTop - 72))
+                .frame(width: max(1, min(420, size.width - 24, max(295, size.width * 0.44))))
+                .frame(maxHeight: max(90, size.height - railTop - 72), alignment: .top)
                 .padding(.trailing, 12).padding(.top, railTop)
             } else if rankingExpanded {
                 routeList(routes: routes)

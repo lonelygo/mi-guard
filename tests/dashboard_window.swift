@@ -14,6 +14,11 @@ private struct DashboardWindowTests {
         let suite = "com.lonelygo.mi-guard.test.\(UUID().uuidString)"
         let preferences = UserDefaults(suiteName: suite)!
         defer { preferences.removePersistentDomain(forName: suite) }
+        precondition(FlightAppearanceChoice.stored(in: preferences) == .automatic)
+        precondition(FlightAppearanceChoice.automatic.usesDracula(colorScheme: .dark))
+        precondition(!FlightAppearanceChoice.automatic.usesDracula(colorScheme: .light))
+        precondition(FlightAppearanceChoice.dracula.usesDracula(colorScheme: .light))
+        precondition(!FlightAppearanceChoice.native.usesDracula(colorScheme: .dark))
         try testDecisionEvidencePresentation()
         let config = try writeExample(in: temp)
         try testTransientNotificationFocus(in: temp, reader: URL(fileURLWithPath: args[1]),
@@ -63,9 +68,14 @@ private struct DashboardWindowTests {
         let blank = try requireSnapshot(controller)
         precondition(blank.samples.isEmpty && blank.usedBytes == 0)
         precondition(!FileManager.default.fileExists(atPath: temp.appendingPathComponent("empty.json").path))
+        precondition(controller.appearanceChoice == .automatic)
+        controller.setAppearance(.dracula)
+        precondition(preferences.string(forKey: FlightAppearanceChoice.preferenceKey) == FlightAppearanceChoice.dracula.rawValue)
         let resumed = DashboardController(reader: URL(fileURLWithPath: args[1]), preferences: preferences,
                                           notificationInbox: inbox)
         precondition(resumed.configURL == config.standardizedFileURL)
+        precondition(resumed.appearanceChoice == .dracula)
+        controller.setAppearance(.automatic)
         if args.count == 3 {
             let directory = URL(fileURLWithPath: args[2], isDirectory: true)
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -319,6 +329,11 @@ private struct DashboardWindowTests {
             view.window.appearance = NSAppearance(named: appearance)
             try await capture(view.window, at: directory.appendingPathComponent(name + ".png"))
         }
+        controller.section = .overview
+        controller.setAppearance(.native)
+        view.window.appearance = NSAppearance(named: .darkAqua)
+        try await capture(view.window, at: directory.appendingPathComponent("overview-native-dark.png"))
+        controller.setAppearance(.automatic)
         view.window.setContentSize(view.window.contentMinSize)
         view.window.appearance = NSAppearance(named: .darkAqua)
         try await capture(view.window, at: directory.appendingPathComponent("selections-compact.png"))
@@ -406,6 +421,23 @@ private struct DashboardWindowTests {
         precondition(dashboard.settingsWindow?.isVisible == true)
         dashboard.settingsWindow?.orderOut(nil)
 
+        // Appearance changes persist and update both live native windows without
+        // touching the process-wide user defaults used by an installed app.
+        dashboard.controller.setAppearance(.dracula)
+        precondition(dashboard.window.appearance?.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua)
+        dashboard.showSettings(nil)
+        try await settle(dashboard.settingsWindow!)
+        precondition(dashboard.settingsWindow?.appearance?.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua)
+        try verifyDraculaBackdrop(dashboard.window, withSidebar: true)
+        try verifyDraculaBackdrop(dashboard.settingsWindow!, withSidebar: false)
+        dashboard.controller.setAppearance(.native)
+        try await settle(dashboard.window)
+        precondition(dashboard.window.appearance == nil && dashboard.settingsWindow?.appearance == nil)
+        precondition(!dashboard.window.titlebarAppearsTransparent && !dashboard.settingsWindow!.titlebarAppearsTransparent)
+        dashboard.controller.setAppearance(.automatic)
+        precondition(dashboard.window.appearance == nil && dashboard.settingsWindow?.appearance == nil)
+        dashboard.settingsWindow?.orderOut(nil)
+
         // Verify the settings default action without reading the operator's default config.
         let settingsSuite = "com.lonelygo.mi-guard.settings-test.\(UUID().uuidString)"
         let settingsPreferences = UserDefaults(suiteName: settingsSuite)!
@@ -426,7 +458,48 @@ private struct DashboardWindowTests {
                                            preferences: settingsPreferences, notificationInbox: inbox)
         precondition(restored.configURL == nil)
         restored.stop()
+        settingsWindow.orderOut(nil)
+        try await verifyMapFindShortcut(dashboard)
         print("Dashboard full-row pointer, picker action, disclosure and settings interaction tests passed")
+    }
+
+    private static func verifyMapFindShortcut(_ dashboard: DashboardWindow) async throws {
+        let window = dashboard.window
+        let previous = window.contentViewController
+        defer { window.contentViewController = previous }
+        window.contentViewController = NSHostingController(rootView: FlightMapView(data: FlightMapData()))
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+        try await settle(window)
+        guard let field = FlightConnectionFindField.visible(in: window.contentView),
+              let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command,
+                  timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                  context: nil, characters: "f", charactersIgnoringModifiers: "f", isARepeat: false, keyCode: 3)
+        else { throw HelperError("Live connection search field is missing") }
+        window.makeFirstResponder(nil)
+        guard NSApp.mainMenu?.performKeyEquivalent(with: event) == true else {
+            throw HelperError("Edit menu did not dispatch Command-F (key window: \(window.isKeyWindow), sheet: \(window.attachedSheet != nil))")
+        }
+        try await settle(window)
+        guard let editor = field.currentEditor(), window.firstResponder === editor else {
+            throw HelperError("Find action did not make the search field the first responder (\(String(describing: window.firstResponder)))")
+        }
+    }
+
+    private static func verifyDraculaBackdrop(_ window: NSWindow, withSidebar: Bool) throws {
+        func isBackground(_ color: NSColor?) -> Bool {
+            guard let rgb = color?.usingColorSpace(.sRGB) else { return false }
+            return [rgb.redComponent, rgb.greenComponent, rgb.blueComponent].map { Int(($0 * 255).rounded()) } == [40, 42, 54]
+        }
+        guard window.titlebarAppearsTransparent, isBackground(window.backgroundColor), let view = window.contentView
+        else { throw HelperError("Window chrome does not use the Dracula background") }
+        let bitmap = try view.sRGBSnapshot()
+        // Empty sidebar below the navigation rows, plus the page and settings margins.
+        let pixels = withSidebar ? [(0.06, 0.70), (0.85, 0.015)] : [(0.015, 0.45)]
+        for (x, y) in pixels {
+            guard bitmap.isDraculaBackground(x: Int(x * Double(bitmap.pixelsWide)), y: Int(y * Double(bitmap.pixelsHigh)))
+            else { throw HelperError("Unexpected Dracula background at \(x), \(y)") }
+        }
     }
 
     @MainActor
@@ -509,8 +582,7 @@ private struct DashboardWindowTests {
         guard let surface = window.contentView else { throw HelperError("missing dashboard content view") }
         surface.layoutSubtreeIfNeeded()
         surface.displayIfNeeded()
-        guard let image = surface.bitmapImageRepForCachingDisplay(in: surface.bounds) else { throw HelperError("cannot render dashboard") }
-        surface.cacheDisplay(in: surface.bounds, to: image)
+        let image = try surface.sRGBSnapshot()
         guard let png = image.representation(using: .png, properties: [:]) else { throw HelperError("cannot encode dashboard image") }
         try png.write(to: url, options: .atomic)
     }
