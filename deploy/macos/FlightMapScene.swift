@@ -57,6 +57,12 @@ struct FlightMapScene {
     let markers: [String: Marker]
     let originID: String?
     let hasMovingTraffic: Bool
+    let roleClusters: [FlightRoleCluster]
+    let rolePaths: [FlightRolePath]
+    let localRoleLinks: [FlightLocalRoleLink]
+    let newlyActivePlaceIDs: Set<String>
+    let hasLiveSample: Bool
+    private let placeActivity: [String: Double]
 
     static func intensity(_ bytesPerSecond: Double) -> Double {
         // The same rate keeps its appearance when a different route gets busy.
@@ -79,6 +85,11 @@ struct FlightMapScene {
             boundaries = FlightProjection.boundaries(in: size).copy(using: &translation) ?? CGMutablePath()
         }
         originID = input.origin?.id
+        let visibleRolePaths = FlightRoleModel.paths(routes: input.routes, origin: input.origin, includeTarget: input.showTargets)
+        let observedRolePaths = FlightRoleModel.paths(routes: input.routes, origin: input.origin, includeTarget: true)
+        rolePaths = visibleRolePaths
+        roleClusters = FlightRoleModel.clusters(paths: visibleRolePaths, origin: input.origin)
+        localRoleLinks = FlightRoleModel.localLinks(paths: visibleRolePaths)
         var places: [String: Marker] = [:]
         func mark(_ place: FlightPlace?, _ kind: FlightLegKind) -> String? {
             guard let place, let coordinate = place.coordinate,
@@ -119,6 +130,33 @@ struct FlightMapScene {
         drawings = items.sorted { $0.weight == $1.weight ? $0.id > $1.id : $0.weight < $1.weight }
         markers = places
         hasMovingTraffic = input.live && items.contains { $0.weight > 0 && !$0.legs.isEmpty }
+        hasLiveSample = input.live && (input.interval ?? 0) > 0
+        let weights = Dictionary(uniqueKeysWithValues: items.map { ($0.id, $0.weight) })
+        var activity: [String: Double] = [:]
+        if hasLiveSample {
+            for path in observedRolePaths where (weights[path.id] ?? 0) > 0 {
+                for id in Set(path.points.filter { $0.role != .origin }.map { $0.place.id }) {
+                    activity[id, default: 0] += weights[path.id] ?? 0
+                }
+            }
+            // Retain known silent places so a later 0 -> positive transition is
+            // distinguishable from a first frame or a newly applied filter.
+            for path in observedRolePaths {
+                for id in Set(path.points.filter { $0.role != .origin }.map { $0.place.id }) {
+                    activity[id, default: 0] += 0
+                }
+            }
+        }
+        placeActivity = activity
+        if hasLiveSample, previous?.hasLiveSample == true {
+            let visible = Set(roleClusters.map(\.id))
+            newlyActivePlaceIDs = Set(activity.compactMap { id, value in
+                guard value > 0, previous?.placeActivity[id] == 0, visible.contains(id) else { return nil }
+                return id
+            })
+        } else {
+            newlyActivePlaceIDs = []
+        }
     }
 
     private func hit(_ item: FlightRouteDrawing, _ point: CGPoint) -> Bool {

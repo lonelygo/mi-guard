@@ -45,6 +45,8 @@ test-macos-dashboard: cli
 	"$(BUILD_DIR)/flight-map-tests"
 	xcrun swiftc -warnings-as-errors $(SWIFT_FLAGS) deploy/macos/Flight*.swift tests/flight_panel.swift -o "$(BUILD_DIR)/flight-panel-tests"
 	"$(BUILD_DIR)/flight-panel-tests"
+	xcrun swiftc -warnings-as-errors $(SWIFT_FLAGS) deploy/macos/FlightMapData.swift deploy/macos/FlightMapGeometry.swift deploy/macos/FlightMapInteraction.swift deploy/macos/FlightMapRoles.swift deploy/macos/FlightMapScene.swift deploy/macos/FlightNaturalEarth.swift deploy/macos/FlightViewport.swift tests/flight_viewport.swift -o "$(BUILD_DIR)/flight-viewport-tests"
+	"$(BUILD_DIR)/flight-viewport-tests"
 
 $(BUILD_DIR)/AppIcon.icns: deploy/macos/AppIcon.png
 	mkdir -p "$(BUILD_DIR)/AppIcon.iconset"

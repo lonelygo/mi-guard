@@ -2,6 +2,7 @@ import SwiftUI
 
 struct FlightActivityStrip: View {
     let activity: FlightActivity
+    let interval: Double
     @Binding var hop: String?
     @Binding var showingConnections: Bool
 
@@ -25,8 +26,8 @@ struct FlightActivityStrip: View {
                 .labelsHidden().pickerStyle(.menu).controlSize(.small)
             }
             .frame(minWidth: 86, maxWidth: 175, alignment: .leading)
-            metric("实时速率", down: FlightMapFormat.rate(usage?.recent.down ?? 0, seconds: activity.intervalSeconds),
-                   up: FlightMapFormat.rate(usage?.recent.up ?? 0, seconds: activity.intervalSeconds))
+            metric("实时速率", down: FlightMapFormat.rate(usage?.recent.down ?? 0, seconds: interval),
+                   up: FlightMapFormat.rate(usage?.recent.up ?? 0, seconds: interval))
             metric("本次观测", down: FlightMapFormat.bytes(usage?.observed.down ?? 0),
                    up: FlightMapFormat.bytes(usage?.observed.up ?? 0))
                 .help("从 \(activity.since.formatted(date: .omitted, time: .standard)) 开始。\(hop == nil && activity.coreMeter ? "全部线路使用内核总计数。" : "按活跃连接采样，短连接和关闭前的末段可能漏记。")")
@@ -64,6 +65,7 @@ struct FlightActivityStrip: View {
 
 struct FlightConnectionsInspector: View {
     let activity: FlightActivity
+    let interval: Double
     let routes: [FlightRoute]
     let close: () -> Void
     let select: (String) -> Void
@@ -113,7 +115,7 @@ struct FlightConnectionsInspector: View {
                                     if !attributes.isEmpty {
                                         Text(verbatim: attributes.joined(separator: " · ")).font(.caption2).foregroundColor(.secondary)
                                     }
-                                    Text("↓ \(FlightMapFormat.rate(item.recent.down, seconds: activity.intervalSeconds))   ↑ \(FlightMapFormat.rate(item.recent.up, seconds: activity.intervalSeconds))   ·   累计 \(FlightMapFormat.bytes(item.bytes.total))")
+                                    Text("↓ \(FlightMapFormat.rate(item.recent.down, seconds: interval))   ↑ \(FlightMapFormat.rate(item.recent.up, seconds: interval))   ·   累计 \(FlightMapFormat.bytes(item.bytes.total))")
                                         .font(.caption.monospacedDigit()).lineLimit(1).minimumScaleFactor(0.80)
                                 }
                                 .frame(maxWidth: .infinity, alignment: .leading)

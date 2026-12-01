@@ -49,6 +49,31 @@ enum FlightStreamError: LocalizedError {
     var errorDescription: String? { "线路快照超过大小上限，已停止读取。" }
 }
 
+enum FlightSampleState: Equatable {
+    case inactive
+    case connecting
+    case waiting
+    case interrupted
+    case offline(lastOnlineAt: Date?)
+    case measuring(receivedAt: Date)
+    case fresh(receivedAt: Date, interval: TimeInterval)
+    case stale(receivedAt: Date, age: TimeInterval)
+
+    var allowsLiveData: Bool {
+        switch self {
+        case .measuring, .fresh:
+            return true
+        default:
+            return false
+        }
+    }
+
+    var hasRateSample: Bool {
+        if case .fresh = self { return true }
+        return false
+    }
+}
+
 enum FlightCommand {
     static func arguments(configURL: URL?) -> [String] {
         var result = ["flights", "--watch", "--connections"]
@@ -167,16 +192,39 @@ final class FlightPanelController: ObservableObject {
 
     private let reader: URL
     private let launcher: FlightPanelLaunching
+    private let now: () -> Date
     private var configURL: URL?
     private var session: FlightPanelProcess?
     private var generation = 0
     private var visible = false
     private var foreground = false
+    private(set) var lastSuccessfulSampleAt: Date?
+    private var lastSamplingInterval: TimeInterval = 1
 
-    init(reader: URL, configURL: URL?, launcher: FlightPanelLaunching = FlightSubprocessLauncher()) {
+    init(reader: URL, configURL: URL?, launcher: FlightPanelLaunching = FlightSubprocessLauncher(),
+         now: @escaping () -> Date = Date.init) {
         self.reader = reader
         self.configURL = configURL?.standardizedFileURL
         self.launcher = launcher
+        self.now = now
+    }
+
+    func sampleState(at date: Date) -> FlightSampleState {
+        guard visible, foreground else { return .inactive }
+        if connecting { return .connecting }
+        if streamProblem != nil { return .interrupted }
+        guard let data else { return .waiting }
+        guard data.online else { return .offline(lastOnlineAt: lastSuccessfulSampleAt) }
+        guard let receivedAt = lastSuccessfulSampleAt else { return .waiting }
+        let age = max(0, date.timeIntervalSince(receivedAt))
+        // The detailed foreground reader targets one frame per second. A single
+        // delayed frame must not expand the stale window for another full minute.
+        let staleAfter = max(5, 3 * min(lastSamplingInterval, 2))
+        if age > staleAfter { return .stale(receivedAt: receivedAt, age: age) }
+        guard let interval = data.activity?.intervalSeconds, interval > 0 else {
+            return .measuring(receivedAt: receivedAt)
+        }
+        return .fresh(receivedAt: receivedAt, interval: interval)
     }
 
     func setVisible(_ value: Bool) {
@@ -195,6 +243,7 @@ final class FlightPanelController: ObservableObject {
         stop()
         self.configURL = next
         data = nil
+        clearLiveSample()
         streamProblem = nil
         startIfNeeded()
     }
@@ -228,7 +277,14 @@ final class FlightPanelController: ObservableObject {
     private func receive(_ frame: Result<FlightMapData, Error>, generation token: Int) {
         guard token == generation else { return }
         do {
-            data = try frame.get()
+            let next = try frame.get()
+            data = next
+            if next.online {
+                lastSuccessfulSampleAt = now()
+                if let interval = next.activity?.intervalSeconds, interval > 0 {
+                    lastSamplingInterval = interval
+                }
+            }
             connecting = false
             streamProblem = nil
         } catch {
@@ -243,6 +299,7 @@ final class FlightPanelController: ObservableObject {
         generation += 1
         connecting = false
         data = data?.historicalOnly()
+        clearLiveSample()
         streamProblem = error.localizedDescription
         session?.stop()
         session = nil
@@ -252,6 +309,7 @@ final class FlightPanelController: ObservableObject {
         guard token == generation else { return }
         generation += 1
         data = data?.historicalOnly()
+        clearLiveSample()
         session = nil
         connecting = false
         if status != 0 {
@@ -269,6 +327,12 @@ final class FlightPanelController: ObservableObject {
         session = nil
         connecting = false
         data = data?.historicalOnly()
+        clearLiveSample()
+    }
+
+    private func clearLiveSample() {
+        lastSuccessfulSampleAt = nil
+        lastSamplingInterval = 1
     }
 }
 
@@ -288,25 +352,27 @@ struct FlightPanel: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            header
-            VStack(alignment: .leading, spacing: 10) {
-                notices
-                if let data = controller.data {
-                    FlightMapView(data: data)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else if controller.connecting {
-                    FlightPanelEmpty(symbol: "antenna.radiowaves.left.and.right", title: "正在连接 Mihomo…",
-                                     detail: "首次快照到达后可查看活跃连接和守护进程观测到的历史流量。")
-                } else {
-                    FlightPanelEmpty(symbol: "map", title: "尚无线路数据",
-                                     detail: "检查配置后重新连接。已有历史不会因内核离线而被清除。")
+        TimelineView(.periodic(from: .now, by: 1)) { timeline in
+            VStack(alignment: .leading, spacing: 0) {
+                header(at: timeline.date)
+                VStack(alignment: .leading, spacing: 10) {
+                    notices(at: timeline.date)
+                    if let data = controller.data {
+                        FlightMapView(data: data, sampleFresh: controller.sampleState(at: timeline.date).allowsLiveData)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    } else if controller.connecting {
+                        FlightPanelEmpty(symbol: "antenna.radiowaves.left.and.right", title: "正在连接 Mihomo…",
+                                         detail: "首次快照到达后可查看活跃连接和守护进程观测到的历史流量。")
+                    } else {
+                        FlightPanelEmpty(symbol: "map", title: "尚无线路数据",
+                                         detail: "检查配置后重新连接。已有历史不会因内核离线而被清除。")
+                    }
                 }
+                .padding(.horizontal, 22).padding(.bottom, 20)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             }
-            .padding(.horizontal, 22).padding(.bottom, 20)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .onAppear {
             controller.setForeground(NSApplication.shared.isActive)
             controller.setVisible(true)
@@ -333,17 +399,10 @@ struct FlightPanel: View {
         }
     }
 
-    private var header: some View {
-        HStack(spacing: 12) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text("飞行地图").font(.system(size: 26, weight: .semibold)).accessibilityAddTraits(.isHeader)
-                if let generatedAt = controller.data?.generatedAt {
-                    Text("更新于 \(FlightPanelFormat.stamp.string(from: generatedAt))")
-                        .font(.callout).foregroundColor(.secondary)
-                } else {
-                    Text("Mihomo 实时线路与本地历史").font(.callout).foregroundColor(.secondary)
-                }
-            }
+    private func header(at date: Date) -> some View {
+        let sample = controller.sampleState(at: date)
+        return HStack(spacing: 12) {
+            Text("飞行地图").font(.system(size: 26, weight: .semibold)).accessibilityAddTraits(.isHeader)
             Spacer()
             if controller.connecting { ProgressView().controlSize(.small).accessibilityLabel("正在连接线路数据") }
             if let notice = controller.data?.geoNotice {
@@ -363,14 +422,19 @@ struct FlightPanel: View {
                     .padding(14).frame(width: 330, alignment: .leading)
                 }
             }
-            FlightOnlineBadge(online: controller.connecting ? nil : controller.data?.online)
+            FlightOnlineBadge(state: sample, generatedAt: controller.data?.generatedAt)
             Button(action: controller.refresh) { Label("重新连接", systemImage: "arrow.clockwise") }
                 .disabled(controller.connecting)
         }
         .padding(.horizontal, 22).padding(.top, 18).padding(.bottom, 15)
     }
 
-    @ViewBuilder private var notices: some View {
+    @ViewBuilder private func notices(at date: Date) -> some View {
+        if case let .stale(_, age) = controller.sampleState(at: date) {
+            FlightNotice(symbol: "clock.badge.exclamationmark", title: "实时数据已停滞",
+                         detail: "已 \(FlightPanelFormat.elapsed(age)) 没有收到新的在线样本。当前显示的是最后一次快照，等待恢复或重新连接。",
+                         color: .orange, retry: controller.refresh)
+        }
         if let problem = controller.streamProblem {
             FlightNotice(symbol: "exclamationmark.arrow.triangle.2.circlepath", title: "数据连接中断", detail: problem,
                          color: .orange, retry: controller.refresh)
@@ -388,16 +452,59 @@ struct FlightPanel: View {
 }
 
 private struct FlightOnlineBadge: View {
-    let online: Bool?
+    let state: FlightSampleState
+    let generatedAt: Date?
+
+    private var presentation: (String, Color) {
+        switch state {
+        case .fresh, .measuring: return ("内核在线", .green)
+        case .stale: return ("数据停滞", .orange)
+        case .offline: return ("内核离线", .orange)
+        case .interrupted: return ("线路中断", .orange)
+        case .inactive, .connecting, .waiting: return ("等待状态", .secondary)
+        }
+    }
+
+    private var detail: String {
+        switch state {
+        case let .stale(receivedAt, age):
+            return "最后收到在线样本：\(FlightPanelFormat.stamp.string(from: receivedAt))，已停滞 \(FlightPanelFormat.elapsed(age))。"
+        case let .offline(lastOnlineAt):
+            if let lastOnlineAt {
+                return "Mihomo 当前离线。最后在线样本：\(FlightPanelFormat.stamp.string(from: lastOnlineAt))。"
+            }
+            return "Mihomo 当前离线，尚未收到在线样本。"
+        case .measuring:
+            return timestampDetail(suffix: "在线连接已收到，速率仍在等待下一帧计算。")
+        case .fresh:
+            return timestampDetail(suffix: "实时速率来自最近两个在线样本。")
+        case .interrupted:
+            return "线路数据进程已中断。"
+        case .connecting:
+            return "正在连接线路数据进程。"
+        case .waiting:
+            return "等待 Mihomo 返回第一帧状态。"
+        case .inactive:
+            return "地图当前不在前台，实时采样已暂停。"
+        }
+    }
+
+    private func timestampDetail(suffix: String) -> String {
+        guard let generatedAt else { return suffix }
+        return "内核样本更新于 \(FlightPanelFormat.stamp.string(from: generatedAt))。\(suffix)"
+    }
+
     var body: some View {
         HStack(spacing: 6) {
-            Circle().fill(online == true ? Color.green : online == false ? Color.orange : Color.secondary)
+            Circle().fill(presentation.1)
                 .frame(width: 7, height: 7)
-            Text(online == true ? "内核在线" : online == false ? "内核离线" : "等待状态")
-                .font(.caption.weight(.medium))
+            Text(presentation.0).font(.caption.weight(.medium))
         }
         .padding(.horizontal, 9).padding(.vertical, 5)
         .background(Capsule().fill(Color.secondary.opacity(0.12)))
+        .help(detail)
+        .accessibilityLabel(presentation.0)
+        .accessibilityValue(detail)
     }
 }
 
@@ -441,6 +548,12 @@ private struct FlightPanelEmpty: View {
 }
 
 private enum FlightPanelFormat {
+    static func elapsed(_ seconds: TimeInterval) -> String {
+        let value = max(0, Int(seconds.rounded(.down)))
+        if value < 60 { return "\(value) 秒" }
+        return "\(value / 60) 分 \(value % 60) 秒"
+    }
+
     static let stamp: DateFormatter = {
         let value = DateFormatter()
         value.locale = Locale(identifier: "zh_CN")

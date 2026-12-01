@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import Vision
 
 @main
 private enum FlightMapRenderTest {
@@ -8,6 +9,9 @@ private enum FlightMapRenderTest {
         var preview = Data(previewDocument.utf8)
         if arguments.contains("--missing-geo") {
             preview = Data(missingGeoDocument.utf8)
+        }
+        if arguments.contains("--roles") {
+            preview = Data(rolesDocument.utf8)
         }
         if let index = arguments.firstIndex(of: "--snapshot") {
             guard arguments.indices.contains(index + 1), !arguments[index + 1].hasPrefix("--") else { throw RenderError.failed }
@@ -57,7 +61,8 @@ private enum FlightMapRenderTest {
         let window = NSWindow(contentRect: view.frame, styleMask: [.borderless], backing: .buffered, defer: false)
         window.contentView = view
         view.layoutSubtreeIfNeeded()
-        let interacting = arguments.contains("--connections") || arguments.contains("--focus") || arguments.contains("--rank-keys")
+        let interacting = arguments.contains("--connections") || arguments.contains("--focus") ||
+            arguments.contains("--rank-keys") || arguments.contains("--viewport") || arguments.contains("--roles")
         if interacting {
             window.setFrameOrigin(NSPoint(x: -2400, y: -1800))
             window.acceptsMouseMovedEvents = true
@@ -112,6 +117,89 @@ private enum FlightMapRenderTest {
             try move(point)
             view.layoutSubtreeIfNeeded()
         }
+        if arguments.contains("--viewport") {
+            guard let tracking, let scene = tracking.scene,
+                  let probe = routeProbe(in: tracking, scene: scene) else {
+                throw RenderError.controlMissing(["可缩放的航线命中区域"])
+            }
+            let anchor = probe.point
+            let anchorInWindow = tracking.convert(anchor, to: nil)
+            tracking.magnify(with: FlightMapGestureEvent(location: anchorInWindow, magnification: 0.58))
+            RunLoop.main.run(until: Date().addingTimeInterval(0.12))
+            view.layoutSubtreeIfNeeded()
+            guard let zoomedTracking = descendants(view).compactMap({ $0 as? FlightMapTrackingView }).first,
+                  let zoomedScene = zoomedTracking.scene,
+                  zoomedTracking.viewport.scale > 1.5 else {
+                throw RenderError.controlMissing(["指针锚点缩放"])
+            }
+            let anchored = zoomedTracking.viewport.screenPoint(from: anchor, in: zoomedScene.rect)
+            guard hypot(anchored.x - anchor.x, anchored.y - anchor.y) < 1 else {
+                throw RenderError.controlMissing(["缩放锚点保持"])
+            }
+            let beforePan = zoomedTracking.viewport
+            zoomedTracking.scrollWheel(with: FlightMapGestureEvent(location: zoomedTracking.convert(anchor, to: nil),
+                                                                    scrollX: 42, scrollY: -31))
+            RunLoop.main.run(until: Date().addingTimeInterval(0.12))
+            view.layoutSubtreeIfNeeded()
+            guard let pannedTracking = descendants(view).compactMap({ $0 as? FlightMapTrackingView }).first,
+                  let pannedScene = pannedTracking.scene,
+                  pannedTracking.viewport != beforePan else {
+                throw RenderError.controlMissing(["放大后平移"])
+            }
+            let transformed = pannedTracking.viewport.screenPoint(from: anchor, in: pannedScene.rect)
+            guard pannedTracking.route(at: transformed) == probe.id else {
+                throw RenderError.controlMissing(["视口变换后的航线命中"])
+            }
+            try click(pannedTracking.convert(transformed, to: nil), in: window)
+            RunLoop.main.run(until: Date().addingTimeInterval(0.12))
+            guard pickedRoute == probe.id else {
+                throw RenderError.controlMissing(["视口变换后的航线选择"])
+            }
+            try click(pannedTracking.convert(CGPoint(x: 62, y: 128), to: nil), in: window)
+            RunLoop.main.run(until: Date().addingTimeInterval(0.12))
+            view.layoutSubtreeIfNeeded()
+            guard let resetTracking = descendants(view).compactMap({ $0 as? FlightMapTrackingView }).first,
+                  resetTracking.viewport.isIdentity else {
+                throw RenderError.controlMissing(["回到全图动作"])
+            }
+        }
+        if arguments.contains("--roles") {
+            guard let tracking, let scene = tracking.scene,
+                  let cluster = scene.roleClusters.first(where: { $0.needsExpansion }),
+                  let marker = scene.markers[cluster.id] else {
+                throw RenderError.controlMissing(["同地区多角色"])
+            }
+            RunLoop.main.run(until: Date().addingTimeInterval(1.6))
+            view.layoutSubtreeIfNeeded()
+            let baseline = try renderedPNG(view)
+            let anchor = marker.point
+            let verticalOffset: CGFloat = anchor.y < scene.rect.midY ? 25 : -25
+            let collapsedPoint = roleCalloutPoint(anchor: anchor, size: CGSize(width: 74, height: 24),
+                                                  verticalOffset: verticalOffset, inside: scene.rect)
+            try click(tracking.convert(collapsedPoint, to: nil), in: window)
+            RunLoop.main.run(until: Date().addingTimeInterval(0.15))
+            view.layoutSubtreeIfNeeded()
+            let expandedBitmap = try renderedBitmap(view)
+            let recognized = try recognizedText(in: expandedBitmap)
+            for role in cluster.roles {
+                guard recognized.contains(role.title) else {
+                    throw RenderError.controlMissing(["可读角色标签 \(role.title)：\(recognized)"])
+                }
+            }
+            let panelSize = CGSize(width: 134, height: CGFloat(35 + 20 * cluster.roles.count))
+            let panelPoint = roleCalloutPoint(anchor: anchor, size: panelSize, verticalOffset: 0, inside: scene.rect)
+            try click(tracking.convert(panelPoint, to: nil), in: window)
+            RunLoop.main.run(until: Date().addingTimeInterval(0.15))
+            view.layoutSubtreeIfNeeded()
+            let collapsed = try renderedPNG(view)
+            guard collapsed == baseline else {
+                throw RenderError.controlMissing(["多角色折叠状态"])
+            }
+            // Leave the artifact expanded so the render output is useful for visual review too.
+            try click(tracking.convert(collapsedPoint, to: nil), in: window)
+            RunLoop.main.run(until: Date().addingTimeInterval(0.15))
+            view.layoutSubtreeIfNeeded()
+        }
         if arguments.contains("--rank-keys"), let tracking {
             let y: CGFloat = tracking.bounds.width >= 880 ? 31 : 92
             try click(tracking.convert(CGPoint(x: tracking.bounds.width - 62, y: y), to: nil), in: window)
@@ -150,6 +238,58 @@ private enum FlightMapRenderTest {
 
     private static func descendants(_ view: NSView) -> [NSView] {
         view.subviews.flatMap { [$0] + descendants($0) }
+    }
+
+    private static func routeProbe(in tracking: FlightMapTrackingView,
+                                   scene: FlightMapScene) -> (id: String, point: CGPoint)? {
+        for item in scene.drawings where item.id != tracking.preferred && item.weight > 0 {
+            for leg in item.legs {
+                for arc in leg.curves {
+                    for t in [0.26, 0.36, 0.64, 0.74] {
+                        var point = FlightProjection.quadraticPoint(t, start: arc.0, control: arc.1, end: arc.2)
+                        point.y += 3
+                        if point.y > 98, point.y < tracking.bounds.height - 72,
+                           tracking.route(at: point) == item.id {
+                            return (item.id, point)
+                        }
+                    }
+                }
+            }
+        }
+        return nil
+    }
+
+    private static func roleCalloutPoint(anchor: CGPoint, size: CGSize, verticalOffset: CGFloat,
+                                         inside bounds: CGRect) -> CGPoint {
+        let gap: CGFloat = 12
+        let fitsRight = anchor.x + gap + size.width <= bounds.maxX
+        let x = fitsRight ? anchor.x + gap + size.width / 2 : anchor.x - gap - size.width / 2
+        return CGPoint(x: min(max(bounds.minX + size.width / 2, x), bounds.maxX - size.width / 2),
+                       y: min(max(bounds.minY + size.height / 2, anchor.y + verticalOffset),
+                              bounds.maxY - size.height / 2))
+    }
+
+    private static func renderedBitmap(_ view: NSView) throws -> NSBitmapImageRep {
+        guard let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { throw RenderError.failed }
+        view.cacheDisplay(in: view.bounds, to: bitmap)
+        return bitmap
+    }
+
+    private static func renderedPNG(_ view: NSView) throws -> Data {
+        guard let png = try renderedBitmap(view).representation(using: .png, properties: [:]) else {
+            throw RenderError.failed
+        }
+        return png
+    }
+
+    private static func recognizedText(in bitmap: NSBitmapImageRep) throws -> String {
+        guard let image = bitmap.cgImage else { throw RenderError.failed }
+        let request = VNRecognizeTextRequest()
+        request.recognitionLevel = .accurate
+        request.recognitionLanguages = ["zh-Hans", "en-US"]
+        request.usesLanguageCorrection = false
+        try VNImageRequestHandler(cgImage: image).perform([request])
+        return (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: "\n")
     }
 
     private static func click(_ point: NSPoint, in window: NSWindow) throws {
@@ -211,7 +351,49 @@ private enum FlightMapRenderTest {
     }
     """#
 
+    private static let rolesDocument = #"""
+    {
+        "generatedAt":"2026-12-01T03:00:00Z","online":true,"preferredOriginID":"CN","geoNotice":"使用示例地区。",
+        "live":[
+            {"id":"local-chain","chain":"本地 → 国内接入 → 国内出口","hops":["本地","国内接入","国内出口"],
+             "entry":{"id":"CN","name":"China mainland"},"exit":{"id":"CN","name":"China mainland"},
+             "target":{"id":"US","name":"United States"},"downloadBytes":12000000,"activeConnections":2,
+             "recent":{"up":2000,"down":900000}}
+        ],
+        "activity":{
+            "since":"2026-12-01T02:59:00Z","intervalSeconds":0,"coreMeter":true,
+            "total":{"active":2,"observed":{"up":40000,"down":12000000},"recent":{"up":2000,"down":900000}},
+            "links":[{"name":"国内接入","active":2,"observed":{"up":40000,"down":12000000},
+                      "recent":{"up":2000,"down":900000}}],
+            "connections":[]
+        }
+    }
+    """#
+
     private enum RenderError: Error { case failed, controlMissing([String]) }
+}
+
+private final class FlightMapGestureEvent: NSEvent {
+    private let testLocation: NSPoint
+    private let testMagnification: CGFloat
+    private let testScrollX: CGFloat
+    private let testScrollY: CGFloat
+
+    init(location: NSPoint, magnification: CGFloat = 0, scrollX: CGFloat = 0, scrollY: CGFloat = 0) {
+        testLocation = location
+        testMagnification = magnification
+        testScrollX = scrollX
+        testScrollY = scrollY
+        super.init()
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
+
+    override var locationInWindow: NSPoint { testLocation }
+    override var magnification: CGFloat { testMagnification }
+    override var scrollingDeltaX: CGFloat { testScrollX }
+    override var scrollingDeltaY: CGFloat { testScrollY }
+    override var hasPreciseScrollingDeltas: Bool { true }
 }
 
 private final class FlightMapPreviewProcess: FlightPanelProcess {

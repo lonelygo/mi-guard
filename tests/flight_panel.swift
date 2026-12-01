@@ -42,24 +42,55 @@ private enum FlightPanelTests {
     @MainActor private static func testController() {
         let launcher = FakeLauncher()
         let configA = URL(fileURLWithPath: "/tmp/a.yaml")
+        var now = Date(timeIntervalSince1970: 2_000_000)
         let controller = FlightPanelController(reader: URL(fileURLWithPath: "/tmp/fixture"),
-                                               configURL: configA, launcher: launcher)
+                                               configURL: configA, launcher: launcher, now: { now })
         controller.setForeground(true)
         precondition(launcher.launches == 0)
+        precondition(controller.sampleState(at: now) == .inactive)
         controller.setVisible(true)
         precondition(launcher.launches == 1 && controller.connecting)
+        precondition(controller.sampleState(at: now) == .connecting)
 
         launcher.send(#"{"generatedAt":"2026-11-24T12:00:00Z","online":false,"liveError":"offline","live":[],"buckets":[]}"#)
         drainMainQueue()
         precondition(controller.data?.online == false && controller.data?.liveError == "offline")
         precondition(!controller.connecting && controller.streamProblem == nil)
+        precondition(controller.sampleState(at: now) == .offline(lastOnlineAt: nil))
 
+        launcher.send(#"{"online":true,"live":[{"id":"r","chain":"DIRECT","recent":{"up":0,"down":0}}],"activity":{"since":"2026-11-24T12:00:00Z","intervalSeconds":0,"coreMeter":true,"total":{"active":1,"observed":{"up":0,"down":0},"recent":{"up":0,"down":0}},"links":[],"connections":[]}}"#)
+        drainMainQueue()
+        precondition(controller.sampleState(at: now) == .measuring(receivedAt: now))
+        precondition(controller.sampleState(at: now).allowsLiveData)
+        precondition(!controller.sampleState(at: now).hasRateSample)
+
+        now = now.addingTimeInterval(1)
         let sensitive = #"{"online":true,"live":[{"id":"r","chain":"DIRECT"}],"activity":{"since":"2026-11-24T12:00:00Z","intervalSeconds":1,"coreMeter":true,"total":{"active":1,"observed":{"up":1,"down":2},"recent":{"up":1,"down":2}},"links":[],"connections":[{"id":"c","routeID":"r","destination":"private.example","bytes":{"up":1,"down":2},"recent":{"up":1,"down":2}}]}}"#
         launcher.send(sensitive)
         drainMainQueue()
         precondition(controller.data?.activity?.connections.first?.destination == "private.example")
+        precondition(controller.sampleState(at: now) == .fresh(receivedAt: now, interval: 1))
+        precondition(controller.sampleState(at: now).hasRateSample)
+        precondition(controller.sampleState(at: now.addingTimeInterval(5)).allowsLiveData)
+        guard case let .stale(receivedAt, age) = controller.sampleState(at: now.addingTimeInterval(6)) else {
+            preconditionFailure("online sample did not become stale")
+        }
+        precondition(receivedAt == now && age == 6)
+
+        now = now.addingTimeInterval(7)
+        launcher.send(#"{"online":true,"live":[{"id":"r","chain":"DIRECT","recent":{"up":0,"down":0}}],"activity":{"since":"2026-11-24T12:00:00Z","intervalSeconds":1,"coreMeter":true,"total":{"active":1,"observed":{"up":1,"down":2},"recent":{"up":0,"down":0}},"links":[],"connections":[]}}"#)
+        drainMainQueue()
+        precondition(controller.sampleState(at: now).hasRateSample)
+        precondition(controller.data?.activity?.total.recent.total == 0)
+
+        launcher.send(#"{"online":false,"liveError":"offline","live":[],"buckets":[]}"#)
+        drainMainQueue()
+        precondition(controller.sampleState(at: now) == .offline(lastOnlineAt: now))
+
         controller.setForeground(false)
         precondition(launcher.processes.last?.stops == 1)
+        precondition(controller.lastSuccessfulSampleAt == nil)
+        precondition(controller.sampleState(at: now) == .inactive)
         launcher.send(sensitive)
         drainMainQueue()
         precondition(controller.data?.activity == nil && controller.data?.live.isEmpty == true)
@@ -89,7 +120,7 @@ private enum FlightPanelTests {
 
         let single = FlightMapEmptyState.resolve(routes: [sameCountry], origin: cn, showTargets: true,
                                                  live: true, online: true, geoNotice: nil)
-        precondition(single?.title == "已标注单一地区")
+        precondition(single == nil) // The local origin and destination can now be expanded on the anchor.
         precondition(FlightMapEmptyState.resolve(routes: [foreign], origin: cn, showTargets: true,
                                                  live: true, online: true, geoNotice: nil) == nil)
 
@@ -149,6 +180,64 @@ private enum FlightPanelTests {
         near.y += 4
         precondition(a.route(at: near, preferred: nil) == "busy" && a.route(at: near, preferred: "idle") == "idle")
         precondition(a.route(at: curve.2, preferred: nil) == "busy" && a.route(at: .zero, preferred: nil) == nil)
+        testMapRolesAndRipples()
+    }
+
+    private static func testMapRolesAndRipples() {
+        let cn = FlightPlace(id: "CN", name: "CN", countryCode: "CN", latitude: nil, longitude: nil)
+        let us = FlightPlace(id: "US", name: "US", countryCode: "US", latitude: nil, longitude: nil)
+        let sameCountry = FlightRoute(id: "same", entry: cn, exit: cn, target: us,
+                                      recent: FlightVolume(up: 0, down: 0))
+        let size = CGSize(width: 800, height: 520)
+        func build(_ rows: [FlightRoute], interval: Double?, live: Bool = true,
+                   previous: FlightMapScene? = nil) -> FlightMapScene {
+            FlightMapScene(.init(routes: rows, origin: cn, showTargets: true, live: live, interval: interval,
+                                 size: size, top: 44, bottom: 56), at: 100, previous: previous)
+        }
+
+        let cold = build([sameCountry], interval: 1)
+        precondition(FlightRoleModel.hasLocalTopology(routes: [sameCountry], origin: cn, includeTarget: true))
+        let cluster = cold.roleClusters.first { $0.id == "CN" }!
+        precondition(cluster.roles == [.origin, .entry, .exit] && cluster.routeIDs == ["same"])
+        precondition(cold.localRoleLinks.count == 2 && cold.newlyActivePlaceIDs.isEmpty)
+        let anchor = CGPoint(x: cold.rect.minX + 2, y: cold.rect.minY + 2)
+        let expanded = cluster.placements(anchor: anchor, inside: cold.rect, expanded: true)
+        let positions = Array(expanded.values)
+        precondition(positions.count == 3 && positions.valuesArePairwiseDistinct && positions.allSatisfy(cold.rect.contains))
+
+        let silent = build([sameCountry], interval: 1, previous: cold)
+        let activeRoute = FlightRoute(id: "same", entry: cn, exit: cn, target: us,
+                                      recent: FlightVolume(up: 0, down: 4_096))
+        let active = build([activeRoute], interval: 1, previous: silent)
+        precondition(active.newlyActivePlaceIDs == ["CN", "US"])
+        let stillActive = build([activeRoute], interval: 1, previous: active)
+        precondition(stillActive.newlyActivePlaceIDs.isEmpty)
+
+        // Place-level aggregation prevents another active route in the same
+        // destination from retriggering the country's one-shot transition.
+        let second = FlightRoute(id: "other", target: us, recent: FlightVolume(up: 8, down: 0))
+        let aggregated = build([activeRoute, second], interval: 1, previous: active)
+        precondition(aggregated.newlyActivePlaceIDs.isEmpty)
+
+        let reconnect = build([activeRoute], interval: nil, previous: silent)
+        let afterReconnect = build([activeRoute], interval: 1, previous: reconnect)
+        precondition(reconnect.newlyActivePlaceIDs.isEmpty && afterReconnect.newlyActivePlaceIDs.isEmpty)
+        let historical = build([activeRoute], interval: 1, live: false, previous: silent)
+        precondition(historical.newlyActivePlaceIDs.isEmpty)
+
+        var ripples = FlightRippleState()
+        let usStart = ripples.begin(["US"], at: 10)
+        precondition(usStart.count == 1 && ripples.starts == ["US": 10])
+        precondition(ripples.begin([], at: 11).isEmpty && ripples.starts == ["US": 10])
+        let sgStart = ripples.begin(["SG"], at: 11)
+        precondition(sgStart.count == 1 && ripples.starts == ["US": 10, "SG": 11])
+        precondition(ripples.begin(["US"], at: 11.2).isEmpty)
+        ripples.remove("US", ifStartedAt: 9)
+        precondition(ripples.starts["US"] == 10)
+        ripples.remove("US", ifStartedAt: 10)
+        precondition(ripples.starts == ["SG": 11])
+        ripples.cancel()
+        precondition(ripples.isEmpty)
     }
 
     private static func testFocusDetails() {
@@ -171,6 +260,19 @@ private enum FlightPanelTests {
 
     private static func drainMainQueue() {
         RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+    }
+}
+
+private extension Array where Element == CGPoint {
+    var valuesArePairwiseDistinct: Bool {
+        for left in indices {
+            for right in indices where right > left {
+                if abs(self[left].x - self[right].x) < 0.001 && abs(self[left].y - self[right].y) < 0.001 {
+                    return false
+                }
+            }
+        }
+        return true
     }
 }
 

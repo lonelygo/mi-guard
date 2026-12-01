@@ -23,6 +23,7 @@ struct FlightMapEmptyState: Equatable {
                                        detail: live ? "正在等待 Mihomo 返回活跃连接。" : "可以切换时间范围查看其他记录。")
         }
         guard routes.allSatisfy({ $0.legs(origin: origin, includeTarget: showTargets).isEmpty }) else { return nil }
+        if FlightRoleModel.hasLocalTopology(routes: routes, origin: origin, includeTarget: showTargets) { return nil }
         if !showTargets, routes.contains(where: { !$0.legs(origin: origin, includeTarget: true).isEmpty }) {
             return FlightMapEmptyState(symbol: "eye.slash", title: "目标路线已隐藏",
                                        detail: "打开“显示目标”即可绘制代理出口到目标地区的路线。")
@@ -52,6 +53,7 @@ struct FlightMapEmptyState: Equatable {
 
 struct FlightMapView: View {
     let data: FlightMapData
+    let sampleFresh: Bool
     let onSelectRoute: ((String) -> Void)?
 
     @SwiftUI.State private var horizon: FlightHorizon
@@ -66,11 +68,13 @@ struct FlightMapView: View {
     @SwiftUI.State private var focusedHop: String?
     @SwiftUI.State private var choosingOrigin = false
     @FocusState private var rankingFocused: Bool
+    @SwiftUI.State private var viewport = FlightViewport()
     @AppStorage("flightMap.originID") private var originID = ""
 
-    init(data: FlightMapData, initialHorizon: FlightHorizon = .live,
+    init(data: FlightMapData, sampleFresh: Bool = true, initialHorizon: FlightHorizon = .live,
          onSelectRoute: ((String) -> Void)? = nil) {
         self.data = data
+        self.sampleFresh = sampleFresh
         self.onSelectRoute = onSelectRoute
         _horizon = SwiftUI.State(initialValue: initialHorizon)
     }
@@ -86,7 +90,8 @@ struct FlightMapView: View {
         }
         .onAppear { reconcile(routes) }
         .onChange(of: routes.map(\.id)) { _ in reconcile(routes) }
-        .onChange(of: horizon) { _ in resetFocus(); showConnections = false }
+        .onChange(of: horizon) { _ in resetFocus(); showConnections = false; viewport.reset() }
+        .onChange(of: originID) { _ in resetFocus(); viewport.reset() }
         .onChange(of: focusedHop) { _ in resetFocus() }
         .onChange(of: showConnections) { open in
             mapHover = nil
@@ -118,6 +123,7 @@ struct FlightMapView: View {
     private func map(routes: [FlightRoute], origin: FlightPlace?, size: CGSize) -> some View {
         let live = horizon == .live
         let activity = live ? data.activity : nil
+        let interval = activity.map { sampleFresh ? $0.intervalSeconds : 0 }
         let stripHeight: CGFloat = activity == nil ? 0 : 66
         let railTop = stripHeight + 12
         let rankWidth = min(282, max(214, size.width * 0.31))
@@ -128,8 +134,9 @@ struct FlightMapView: View {
                                                 live: live, online: data.online, geoNotice: data.geoNotice)
         return ZStack(alignment: .topTrailing) {
             FlightMapCanvas(routes: routes, origin: origin, showTargets: showTargets, animated: live,
-                            interval: activity?.intervalSeconds, selectedRouteID: selectedRouteID, focusedRouteID: effectiveID,
+                            interval: interval, selectedRouteID: selectedRouteID, focusedRouteID: effectiveID,
                             topReserved: stripHeight * 0.68, bottomReserved: 56, emptyState: empty,
+                            viewport: $viewport,
                             hover: { id, point in
                                 guard !showConnections, !rankingExpanded, pinnedID == nil else { return }
                                 mapHover = id
@@ -137,15 +144,23 @@ struct FlightMapView: View {
                             },
                             select: { id in pin(id) })
             if let activity {
-                FlightActivityStrip(activity: activity, hop: $focusedHop, showingConnections: $showConnections)
+                FlightActivityStrip(activity: activity, interval: interval ?? 0, hop: $focusedHop, showingConnections: $showConnections)
                     .frame(maxWidth: min(720, size.width - 20))
                     .padding([.top, .horizontal], 10)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
             legend(showTargets).padding(.leading, 12).padding(.top, railTop)
                 .frame(maxWidth: .infinity, alignment: .leading).allowsHitTesting(false)
+            if !viewport.isIdentity {
+                Button { viewport.reset() } label: {
+                    Label("回到全图", systemImage: "arrow.down.right.and.arrow.up.left")
+                        .font(.caption.weight(.medium)).padding(.horizontal, 8).padding(.vertical, 5).flightGlass(8)
+                }
+                .buttonStyle(.plain).padding(.leading, 12).padding(.top, railTop + 36)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
             if showConnections, let activity {
-                FlightConnectionsInspector(activity: activity, routes: routes, close: { showConnections = false }) { id in
+                FlightConnectionsInspector(activity: activity, interval: interval ?? 0, routes: routes, close: { showConnections = false }) { id in
                     showConnections = false
                     hoverPoint = nil
                     pin(id)
@@ -170,12 +185,12 @@ struct FlightMapView: View {
             }
 
             if let subject {
-                FlightFocusOverlay(route: subject, detail: activity?.details[subject.id], interval: activity?.intervalSeconds,
+                FlightFocusOverlay(route: subject, detail: activity?.details[subject.id], interval: interval,
                                    live: live, point: rankingExpanded ? nil : hoverPoint,
                                    available: size, top: railTop, trailing: rankingExpanded ? rankWidth + 22 : 0,
                                    close: pinnedID == nil ? nil : { resetFocus() })
             } else if let selected, !rankingExpanded {
-                FlightRouteCaption(route: selected, live: live, interval: activity?.intervalSeconds)
+                FlightRouteCaption(route: selected, live: live, interval: interval)
                     .padding(.horizontal, 18).padding(.bottom, 12)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
                     .allowsHitTesting(false)
@@ -221,7 +236,7 @@ struct FlightMapView: View {
                         LazyVStack(spacing: 3) {
                             ForEach(routes) { route in
                                 FlightRouteRow(route: route, selected: route.id == (listHover ?? selectedRouteID),
-                                               interval: horizon == .live ? data.activity?.intervalSeconds : nil) {
+                                               interval: horizon == .live ? data.activity.map { sampleFresh ? $0.intervalSeconds : 0 } : nil) {
                                     listHover = nil
                                     pin(route.id)
                                     rankingFocused = true
