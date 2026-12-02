@@ -154,6 +154,7 @@ private struct DashboardSidebar: View {
     @ObservedObject var controller: DashboardController
     let showSettings: () -> Void
     @Environment(\.flightUsesDracula) private var usesDracula
+    @FocusState private var focusedSection: DashboardSection?
     private static let icon = Bundle.main.url(forResource: "AppIcon", withExtension: "icns").flatMap { NSImage(contentsOf: $0) }
 
     var body: some View {
@@ -169,21 +170,9 @@ private struct DashboardSidebar: View {
             }
             .padding(.horizontal, 16).padding(.top, 19).padding(.bottom, 16)
 
-            Group {
-                if usesDracula {
-                    ScrollView {
-                        VStack(spacing: 2) { navigationRows }.padding(.horizontal, 8)
-                    }.focusable()
-                } else {
-                    List { navigationRows }.listStyle(.sidebar)
-                }
-            }
-            .onMoveCommand { direction in
-                let destinations = Array(DashboardSection.allCases)
-                guard let i = destinations.firstIndex(of: controller.section) else { return }
-                if direction == .up && i > 0 { select(destinations[i - 1]) }
-                if direction == .down && i + 1 < destinations.count { select(destinations[i + 1]) }
-            }
+            VStack(spacing: 2) { navigationRows }
+                .padding(.horizontal, 8)
+            Spacer(minLength: 0)
 
             Divider()
             Button(action: showSettings) {
@@ -212,9 +201,19 @@ private struct DashboardSidebar: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .focused($focusedSection, equals: section)
+            .onMoveCommand { move($0, from: section) }
             .accessibilityAddTraits(selected ? [.isSelected] : [])
-            .listRowInsets(EdgeInsets(top: 1, leading: 0, bottom: 1, trailing: 0))
         }
+    }
+
+    private func move(_ direction: MoveCommandDirection, from section: DashboardSection) {
+        let sections = DashboardSection.allCases
+        guard direction == .up || direction == .down, let index = sections.firstIndex(of: section) else { return }
+        let next = direction == .up ? index - 1 : index + 1
+        guard sections.indices.contains(next) else { return }
+        select(sections[next])
+        focusedSection = sections[next]
     }
 
     private func select(_ section: DashboardSection) {

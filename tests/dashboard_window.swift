@@ -369,6 +369,7 @@ private struct DashboardWindowTests {
         controller.section = .overview
         try await waitForRead(controller)
         try await settle(dashboard.window)
+        try await verifySidebarFocus(dashboard.window, controller: controller)
 
         let nodeMenu = try requirePopUp(named: "节点与路径", in: dashboard.window)
         let methodMenu = try requirePopUp(named: "测量方式", in: dashboard.window)
@@ -414,12 +415,18 @@ private struct DashboardWindowTests {
         precondition(NSApp.mainMenu?.performKeyEquivalent(with: commandComma) == true)
         try await settle(dashboard.settingsWindow!)
         precondition(dashboard.settingsWindow?.isVisible == true)
-        dashboard.settingsWindow?.orderOut(nil)
+        dashboard.settingsWindow?.close()
+        dashboard.window.makeKeyAndOrderFront(nil)
+        try await settle(dashboard.window)
+        try requireCompactSidebarFocus(in: dashboard.window)
         // DashboardSidebar is 176 pt wide and its settings action occupies the bottom row.
         try pointerClick(CGPoint(x: 88, y: 22), in: dashboard.window)
         try await settle(dashboard.settingsWindow!)
         precondition(dashboard.settingsWindow?.isVisible == true)
-        dashboard.settingsWindow?.orderOut(nil)
+        dashboard.settingsWindow?.close()
+        dashboard.window.makeKeyAndOrderFront(nil)
+        try await settle(dashboard.window)
+        try requireCompactSidebarFocus(in: dashboard.window)
 
         // Appearance changes persist and update both live native windows without
         // touching the process-wide user defaults used by an installed app.
@@ -461,6 +468,87 @@ private struct DashboardWindowTests {
         settingsWindow.orderOut(nil)
         try await verifyMapFindShortcut(dashboard)
         print("Dashboard full-row pointer, picker action, disclosure and settings interaction tests passed")
+    }
+
+    private static func verifySidebarFocus(_ window: NSWindow, controller: DashboardController) async throws {
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+        window.makeFirstResponder(nil)
+        var sidebarTargets: [NSRect] = []
+        for _ in 0..<12 {
+            window.selectNextKeyView(nil)
+            try await settle(window)
+            guard let view = window.firstResponder as? NSView else { continue }
+            let frame = view.convert(view.bounds, to: nil)
+            guard frame.minX >= -0.5, frame.maxX < window.contentLayoutRect.width / 2,
+                  frame.width > 0, frame.height > 0 else { continue }
+            guard frame.height < window.contentLayoutRect.height / 2 else {
+                throw HelperError("Sidebar focus target spans the navigation column: \(frame)")
+            }
+            if !sidebarTargets.contains(frame) { sidebarTargets.append(frame) }
+        }
+        guard sidebarTargets.count == DashboardSection.allCases.count + 1 else {
+            throw HelperError("Expected one focus target per navigation row plus Settings, found \(sidebarTargets)")
+        }
+        sidebarTargets.sort { $0.maxY > $1.maxY }
+        let rows = Array(sidebarTargets.prefix(DashboardSection.allCases.count))
+
+        controller.section = .overview
+        window.makeFirstResponder(nil)
+        var focusedFirstRow = false
+        for _ in 0..<12 {
+            window.selectNextKeyView(nil)
+            try await settle(window)
+            guard let view = window.firstResponder as? NSView else { continue }
+            if view.convert(view.bounds, to: nil) == rows[0] {
+                focusedFirstRow = true
+                break
+            }
+        }
+        guard focusedFirstRow else { throw HelperError("Cannot focus the first sidebar row through the key-view loop") }
+        sendKey(125, characters: "\u{f701}", to: window)
+        try await settle(window)
+        guard controller.section == .nodes, focusedFrame(in: window) == rows[1] else {
+            throw HelperError("Down did not move selection and focus to the next sidebar row")
+        }
+        sendKey(125, characters: "\u{f701}", to: window)
+        try await settle(window)
+        guard controller.section == .selections, focusedFrame(in: window) == rows[2] else {
+            throw HelperError("Second Down did not move selection and focus to the next sidebar row")
+        }
+        sendKey(126, characters: "\u{f700}", to: window)
+        try await settle(window)
+        guard controller.section == .nodes, focusedFrame(in: window) == rows[1] else {
+            throw HelperError("Up did not return selection and focus to the previous sidebar row")
+        }
+
+        try pointerClick(CGPoint(x: rows[3].midX, y: rows[3].midY), in: window)
+        try await settle(window)
+        precondition(controller.section == .notifications)
+        try pointerClick(CGPoint(x: rows[0].midX, y: rows[0].midY), in: window)
+        try await settle(window)
+        precondition(controller.section == .overview)
+    }
+
+    private static func focusedFrame(in window: NSWindow) -> NSRect? {
+        guard let view = window.firstResponder as? NSView else { return nil }
+        return view.convert(view.bounds, to: nil)
+    }
+
+    private static func requireCompactSidebarFocus(in window: NSWindow) throws {
+        guard let view = window.firstResponder as? NSView else { return }
+        let frame = view.convert(view.bounds, to: nil)
+        if frame.minX >= -0.5, frame.maxX < window.contentLayoutRect.width / 2,
+           frame.height >= window.contentLayoutRect.height / 2 {
+            throw HelperError("Returning from Settings focused the navigation column: \(frame)")
+        }
+    }
+
+    private static func sendKey(_ keyCode: UInt16, characters: String, to window: NSWindow) {
+        window.sendEvent(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+            context: nil, characters: characters, charactersIgnoringModifiers: characters,
+            isARepeat: false, keyCode: keyCode)!)
     }
 
     private static func verifyMapFindShortcut(_ dashboard: DashboardWindow) async throws {
