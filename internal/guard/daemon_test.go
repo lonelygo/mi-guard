@@ -519,7 +519,7 @@ func TestPeriodicGeoRouteProofFailureIsNotAProxyFailure(t *testing.T) {
 	fixture, server := newControllerFixture(t)
 	runner := testRunner(t, fixture, server)
 	runner.Cfg.Schedule.GeoInterval = time.Minute
-	runner.geoCheck = func(context.Context, config.Group) (probe.GeoResult, error) {
+	runner.geoCheck = func(context.Context, config.Group, []string) (probe.GeoResult, error) {
 		return probe.GeoResult{}, probe.ErrRoute
 	}
 	runtime := &daemonRuntime{runner: runner, groups: map[string]*groupRuntime{"warp": {current: "a"}}}

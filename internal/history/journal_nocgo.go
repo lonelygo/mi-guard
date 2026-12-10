@@ -9,7 +9,8 @@ import (
 	"time"
 )
 
-func (s *Store) RecordDecision(context.Context, Decision) error { return ErrAnalyticsUnavailable }
+func (s *Store) RecordDecision(context.Context, Decision) error    { return ErrAnalyticsUnavailable }
+func (s *Store) RecordExit(context.Context, ExitObservation) error { return ErrAnalyticsUnavailable }
 
 func (s *Store) RecentDecisions(context.Context, int) ([]Decision, error) {
 	if _, err := os.Stat(s.analyticsPath()); errors.Is(err, os.ErrNotExist) {
@@ -31,6 +32,12 @@ func (s *Store) addRouteBuckets(context.Context, []RouteBucket, string) error {
 	return ErrAnalyticsUnavailable
 }
 func (s *Store) routeBuckets(context.Context, time.Time, time.Time, RouteInterval) ([]RouteBucket, error) {
+	if _, err := os.Stat(s.analyticsPath()); errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	return nil, ErrAnalyticsUnavailable
+}
+func (s *Store) LatestExits(context.Context) ([]ExitObservation, error) {
 	if _, err := os.Stat(s.analyticsPath()); errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	}

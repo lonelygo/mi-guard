@@ -34,6 +34,12 @@ import (
 
 const analyticsVersion = 1
 
+const exitObservationSchema = "CREATE TABLE IF NOT EXISTS exit_observations (" +
+	"group_name TEXT NOT NULL, chain TEXT NOT NULL, node TEXT NOT NULL, at_ns INTEGER NOT NULL," +
+	"ip TEXT NOT NULL, country TEXT NOT NULL, colo TEXT NOT NULL, warp TEXT NOT NULL," +
+	"PRIMARY KEY(group_name, chain, node));" +
+	"CREATE INDEX IF NOT EXISTS exit_observations_at ON exit_observations(at_ns DESC);"
+
 const analyticsSchema = "CREATE TABLE IF NOT EXISTS decisions (id TEXT PRIMARY KEY NOT NULL, at_ns INTEGER NOT NULL, document BLOB NOT NULL);" +
 	"CREATE INDEX IF NOT EXISTS decisions_at ON decisions(at_ns DESC);" +
 	"CREATE TABLE IF NOT EXISTS route_ingest (source_id TEXT PRIMARY KEY NOT NULL, at_ns INTEGER NOT NULL, digest BLOB NOT NULL);" +
@@ -45,7 +51,89 @@ const analyticsSchema = "CREATE TABLE IF NOT EXISTS decisions (id TEXT PRIMARY K
 	"connections INTEGER NOT NULL CHECK(connections >= 0)," +
 	"PRIMARY KEY(start_ns, entry, exit, region_source, target, chain));" +
 	"CREATE INDEX IF NOT EXISTS route_buckets_start ON route_buckets(start_ns);" +
+	exitObservationSchema +
 	"PRAGMA user_version = 1;"
+
+func (s *Store) RecordExit(ctx context.Context, observation ExitObservation) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	observation, err := normalizeExitObservation(observation)
+	if err != nil {
+		return err
+	}
+	db, _, err := s.openAnalytics(true)
+	if err != nil {
+		return err
+	}
+	defer C.sqlite3_close(db)
+	return withAnalyticsTransaction(ctx, db, func() error {
+		// This additive table deliberately keeps user_version at 1. An older
+		// daemon can continue using decisions and route buckets in the same DB.
+		if err := execSQL(db, exitObservationSchema); err != nil {
+			return err
+		}
+		query := "INSERT INTO exit_observations(group_name, chain, node, at_ns, ip, country, colo, warp) " +
+			"VALUES(?, ?, ?, ?, ?, ?, ?, ?) " +
+			"ON CONFLICT(group_name, chain, node) DO UPDATE SET " +
+			"at_ns=excluded.at_ns, ip=excluded.ip, country=excluded.country, colo=excluded.colo, warp=excluded.warp " +
+			"WHERE excluded.at_ns > exit_observations.at_ns OR " +
+			"(excluded.at_ns = exit_observations.at_ns AND " +
+			"(excluded.ip, excluded.country, excluded.colo, excluded.warp) > " +
+			"(exit_observations.ip, exit_observations.country, exit_observations.colo, exit_observations.warp))"
+		if _, err := execChanged(db, query, observation.Group, observation.Chain, observation.Node,
+			observation.At.UnixNano(), observation.IP, observation.Country, observation.Colo, observation.Warp); err != nil {
+			return err
+		}
+		_, err := execChanged(db, "DELETE FROM exit_observations WHERE rowid IN ("+
+			"SELECT rowid FROM exit_observations ORDER BY at_ns DESC, group_name DESC, chain DESC, node DESC "+
+			"LIMIT -1 OFFSET ?)", int64(exitObservationRetention))
+		return err
+	})
+}
+
+func (s *Store) LatestExits(ctx context.Context) ([]ExitObservation, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	db, exists, err := s.openAnalytics(false)
+	if err != nil || !exists {
+		return nil, err
+	}
+	defer C.sqlite3_close(db)
+	hasTable, err := analyticsTableExists(db, "exit_observations")
+	if err != nil || !hasTable {
+		return nil, err
+	}
+	stmt, err := prepare(db, "SELECT group_name, chain, node, at_ns, ip, country, colo, warp "+
+		"FROM exit_observations ORDER BY group_name, chain, node")
+	if err != nil {
+		return nil, err
+	}
+	defer C.sqlite3_finalize(stmt)
+	result := make([]ExitObservation, 0)
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		switch code := C.sqlite3_step(stmt); code {
+		case C.SQLITE_DONE:
+			return result, nil
+		case C.SQLITE_ROW:
+			observation, err := normalizeExitObservation(ExitObservation{
+				Group: columnString(stmt, 0), Chain: columnString(stmt, 1), Node: columnString(stmt, 2),
+				At: time.Unix(0, int64(C.sqlite3_column_int64(stmt, 3))).UTC(), IP: columnString(stmt, 4),
+				Country: columnString(stmt, 5), Colo: columnString(stmt, 6), Warp: columnString(stmt, 7),
+			})
+			if err != nil {
+				return nil, fmt.Errorf("decode exit observation: %w", err)
+			}
+			result = append(result, observation)
+		default:
+			return nil, sqliteError(db, "read exit observations", code)
+		}
+	}
+}
 
 func (s *Store) RecordDecision(ctx context.Context, decision Decision) error {
 	if decision.ID = strings.TrimSpace(decision.ID); decision.ID == "" {
@@ -504,6 +592,21 @@ func queryInteger(db *C.sqlite3, query string) (int, error) {
 		return 0, sqliteError(db, "read analytics metadata", code)
 	}
 	return int(C.sqlite3_column_int(stmt, 0)), nil
+}
+
+func analyticsTableExists(db *C.sqlite3, name string) (bool, error) {
+	stmt, err := prepare(db, "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = ?")
+	if err != nil {
+		return false, err
+	}
+	defer C.sqlite3_finalize(stmt)
+	if err := bind(stmt, name); err != nil {
+		return false, err
+	}
+	if code := C.sqlite3_step(stmt); code != C.SQLITE_ROW {
+		return false, sqliteError(db, "read analytics schema", code)
+	}
+	return C.sqlite3_column_int(stmt, 0) == 1, nil
 }
 
 func execSQL(db *C.sqlite3, query string) error {

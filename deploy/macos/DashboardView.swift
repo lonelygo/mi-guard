@@ -139,6 +139,8 @@ struct DashboardView: View {
                 DashboardPage(section: controller.section, snapshot: controller.snapshot,
                               history: DashboardHistory(controller.snapshot?.samples ?? []),
                               problem: controller.problem, loading: controller.loading, refresh: controller.refresh,
+                              exitInspector: controller.exitInspector,
+                              exitSource: ExitProbeSource(readerURL: controller.readerURL, configURL: controller.configURL),
                               requestedDecisionID: controller.requestedDecisionID,
                               navigate: { controller.clearDecisionFocus(); controller.section = $0 },
                               focusDecision: controller.focusDecision)
@@ -238,6 +240,8 @@ private struct DashboardPage: View {
     let problem: String?
     let loading: Bool
     let refresh: () -> Void
+    @ObservedObject var exitInspector: ExitInspectorController
+    let exitSource: ExitProbeSource
     let requestedDecisionID: String?
     let navigate: (DashboardSection) -> Void
     let focusDecision: (String) -> Void
@@ -275,7 +279,8 @@ private struct DashboardPage: View {
                         switch section {
                         case .overview, .nodes:
                             if section == .overview {
-                                ManagedRoutesCard(groups: snapshot.groups, decisions: snapshot.decisionHistory,
+                                ManagedRoutesCard(groups: snapshot.groups.filter { $0.effectiveRole == .managed },
+                                                  decisions: snapshot.decisionHistory,
                                                   onSelections: { navigate(.selections) }, onDecision: focusDecision)
                                 BudgetSummary(snapshot: snapshot, history: history)
                             } else if !history.routes.isEmpty {
@@ -301,6 +306,10 @@ private struct DashboardPage: View {
                                 Label(warning, systemImage: "exclamationmark.triangle")
                                     .font(.callout).flightSecondaryText().dashboardCard(12)
                             }
+                            if let warning = snapshot.egressWarning, !warning.isEmpty {
+                                Label(warning, systemImage: "network.slash")
+                                    .font(.callout).flightSecondaryText().dashboardCard(12)
+                            }
                             if requestedDecisionID != nil { decisionPanel(snapshot) }
                             if snapshot.groups.isEmpty {
                                 DashboardEmpty(symbol: "arrow.triangle.branch", title: "暂无线路选用记录",
@@ -310,7 +319,10 @@ private struct DashboardPage: View {
                                     Text("运行 mihomo-guard check 或启动 daemon 后，这里会记录各组实际选用的节点。")
                                         .font(.callout).flightSecondaryText()
                                 }
-                                SelectionGroupsCard(groups: snapshot.groups, decisions: snapshot.decisionHistory, onDecision: focusDecision)
+                                SelectionGroupsCard(groups: snapshot.groups, decisions: snapshot.decisionHistory,
+                                                    inspector: exitInspector, source: exitSource,
+                                                    refresh: refresh, onDecision: focusDecision)
+                                ExitInspectorCard(controller: exitInspector, source: exitSource, refresh: refresh)
                             }
                             if requestedDecisionID == nil { decisionPanel(snapshot) }
                         case .flights, .notifications:
@@ -677,6 +689,9 @@ private struct SampleRows: View {
 private struct SelectionGroupsCard: View {
     let groups: [LedgerGroup]
     let decisions: [DecisionRecord]
+    @ObservedObject var inspector: ExitInspectorController
+    let source: ExitProbeSource
+    let refresh: () -> Void
     let onDecision: (String) -> Void
 
     var body: some View {
@@ -684,17 +699,81 @@ private struct SelectionGroupsCard: View {
             Label("策略组状态", systemImage: "arrow.triangle.branch").font(.headline)
             ForEach(groups, id: \.name) { group in
                 Divider()
-                SelectionGroupRow(group: group, latest: decisions.first { $0.group == group.name }, onDecision: onDecision)
+                SelectionGroupRow(group: group, latest: decisions.first { $0.group == group.name },
+                                  inspector: inspector, source: source, refresh: refresh, onDecision: onDecision)
             }
         }.dashboardCard()
+    }
+}
+
+enum ExitObservationPresentation {
+    static func active(_ observation: ExitObservation?, for group: LedgerGroup) -> ExitObservation? {
+        guard let observation else { return nil }
+        // A just-completed probe may be newer than the dashboard snapshot, so
+        // show its actual node promptly. Once history catches up, do not keep
+        // showing that IP if the selected node has since changed.
+        if group.node.isEmpty || observation.node == group.node { return observation }
+        guard let lastSeen = group.lastSeen else { return observation }
+        return observation.at > lastSeen ? observation : nil
+    }
+
+    static func detail(active observation: ExitObservation?, stored: ExitObservation?,
+                       for group: LedgerGroup) -> ExitObservation? {
+        newest(active(observation, for: group), stored)
+    }
+
+    static func compact(active observation: ExitObservation?, stored: ExitObservation?,
+                        for group: LedgerGroup) -> ExitObservation? {
+        let currentActive = active(observation, for: group).flatMap { $0.node == group.node ? $0 : nil }
+        let currentStored = stored.flatMap { $0.node == group.node ? $0 : nil }
+        return newest(currentActive, currentStored)
+    }
+
+    static func nodeLabel(chain: String) -> String {
+        chain.isEmpty ? "实测节点" : "观测时前置"
+    }
+
+    private static func newest(_ first: ExitObservation?, _ second: ExitObservation?) -> ExitObservation? {
+        guard let first else { return second }
+        guard let second else { return first }
+        return first.at >= second.at ? first : second
     }
 }
 
 private struct SelectionGroupRow: View {
     let group: LedgerGroup
     let latest: DecisionRecord?
+    @ObservedObject var inspector: ExitInspectorController
+    let source: ExitProbeSource
+    let refresh: () -> Void
     let onDecision: (String) -> Void
     @ViewState private var expanded = false
+
+    private var request: ExitProbeRequest {
+        ExitProbeRequest(source: source, group: group.name, chain: group.chain, node: nil)
+    }
+
+    private var activeObservation: ExitObservation? { inspector.observation(for: request) }
+
+    private var storedObservation: ExitObservation? {
+        guard let observation = group.egress, observation.group == group.name,
+              observation.chainName == group.chain, observation.node == group.node else { return nil }
+        return observation
+    }
+
+    private var observation: ExitObservation? {
+        ExitObservationPresentation.detail(active: activeObservation, stored: storedObservation, for: group)
+    }
+
+    private var compactObservation: ExitObservation? {
+        ExitObservationPresentation.compact(active: activeObservation, stored: storedObservation, for: group)
+    }
+
+    private var longestObservation: ExitObservation? {
+        guard let observation = group.longestEgress, observation.group == group.name,
+              observation.chainName == group.chain, observation.node == group.longestNode else { return nil }
+        return observation
+    }
 
     private var span: String {
         guard let seconds = DashboardFormat.span(since: group.since, lastSeen: group.lastSeen) else { return "尚无观测" }
@@ -707,15 +786,20 @@ private struct SelectionGroupRow: View {
             DashboardDisclosureButton(isExpanded: $expanded) {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(verbatim: group.name).font(.callout.weight(.semibold))
-                    Text(verbatim: group.chain.isEmpty ? (group.configured ? "手动策略组" : "已观测策略组") : "前置组 · " + group.chain)
+                    Text(verbatim: groupSubtitle)
                         .font(.caption).flightSecondaryText()
                 }
                 Spacer(minLength: 8)
                 VStack(alignment: .trailing, spacing: 3) {
                     Text(verbatim: group.node.isEmpty ? "未记录节点" : group.node).font(.callout.weight(.medium))
                     Text(verbatim: span).font(.caption.monospacedDigit()).flightSecondaryText()
+                    if let observation = compactObservation {
+                        Text(verbatim: "出口 " + observation.ip).font(.caption.monospacedDigit())
+                            .foregroundColor(DashboardStyle.accent).textSelection(.enabled)
+                    }
                 }
             }
+            .accessibilityIdentifier("selection-group:" + group.name)
             .lineLimit(1).truncationMode(.middle).padding(.vertical, 2)
             if expanded {
                 VStack(alignment: .leading, spacing: 5) {
@@ -726,6 +810,30 @@ private struct SelectionGroupRow: View {
                     if !group.longestNode.isEmpty {
                         Text(verbatim: "最长观测  " + group.longestNode + " · " + DashboardFormat.duration(group.longestSeconds))
                     }
+                    if let observation {
+                        ExitObservationDetail(observation: observation, chain: group.chain, title: "最近实测出口")
+                    } else {
+                        Text(group.canProbeExit ? "尚未实测公网出口" : "历史观测不能主动查询出口")
+                    }
+                    if let longestObservation, longestObservation != observation {
+                        ExitObservationDetail(observation: longestObservation, chain: group.chain, title: "最长节点曾观测出口")
+                    }
+                    HStack(spacing: 9) {
+                        Button {
+                            inspector.observe(request, completion: refresh)
+                        } label: {
+                            Label("查询当前出口", systemImage: "network")
+                        }
+                        .accessibilityIdentifier("egress-current:" + group.name)
+                        .disabled(!group.canProbeExit || inspector.loadingRequest != nil)
+                        if inspector.loadingRequest == request {
+                            ProgressView().controlSize(.small).accessibilityLabel("正在查询当前出口")
+                        }
+                    }
+                    if let error = inspector.error(for: request) {
+                        Label(error, systemImage: "exclamationmark.triangle")
+                            .foregroundColor(Color(nsColor: .systemOrange)).fixedSize(horizontal: false, vertical: true)
+                    }
                     if let latest {
                         Button("查看最近一次决策") { onDecision(latest.id) }.buttonStyle(.link)
                     }
@@ -733,5 +841,170 @@ private struct SelectionGroupRow: View {
                 .font(.callout).flightSecondaryText().textSelection(.enabled).padding(.bottom, 5)
             }
         }
+    }
+
+    private var groupSubtitle: String {
+        switch group.effectiveRole {
+        case .managed:
+            return group.chain.isEmpty ? "手动策略组" : "前置组 · " + group.chain
+        case .follower:
+            return group.chain.isEmpty ? "随动策略组" : "随动策略组 · " + group.chain
+        case .observed:
+            return "历史观测"
+        }
+    }
+}
+
+private struct ExitObservationDetail: View {
+    let observation: ExitObservation
+    let chain: String
+    let title: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 8) {
+                Text(title).fontWeight(.medium)
+                Text(chain.isEmpty ? "节点直出" : "链式最终出口")
+                    .font(.caption).padding(.horizontal, 6).padding(.vertical, 2)
+                    .background(Capsule().fill(DashboardStyle.accent.opacity(0.13)))
+            }
+            HStack(spacing: 8) {
+                Text(verbatim: observation.ip).font(.system(.callout, design: .monospaced)).foregroundColor(.primary)
+                    .textSelection(.enabled)
+                Button {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(observation.ip, forType: .string)
+                } label: {
+                    Image(systemName: "doc.on.doc").accessibilityLabel("复制公网 IP")
+                }.buttonStyle(.borderless).help("复制公网 IP")
+            }
+            Text(verbatim: ExitObservationPresentation.nodeLabel(chain: chain) + "  " + observation.node)
+            HStack(spacing: 12) {
+                if let country = observation.country, !country.isEmpty { Text(verbatim: "探测地区 " + country) }
+                if let colo = observation.colo, !colo.isEmpty { Text(verbatim: "Cloudflare 接入 " + colo) }
+                if let warp = observation.warp, !warp.isEmpty { Text(verbatim: "WARP " + warp) }
+            }
+            Text(verbatim: "观测于 " + DashboardFormat.precise.string(from: observation.at))
+        }
+        .font(.caption).flightSecondaryText().padding(.vertical, 3)
+        .accessibilityElement(children: .combine)
+    }
+}
+
+enum ExitProbeIssuePresentation {
+    static func canProbe(issue: String?) -> Bool {
+        issue?.isEmpty != false
+    }
+
+    static func message(issue: String?, chain: String) -> String? {
+        guard let issue, !issue.isEmpty else { return nil }
+        switch issue {
+        case "fixed-listener-required":
+            let displayChain = chain.isEmpty ? "当前链路" : chain
+            return "要查询这条链，请在 Mihomo 的 listeners 中添加本机 mixed 监听，并将 proxy 设为『\(displayChain)』。"
+        case "route-unavailable":
+            return "这条链的当前路径不可用，请检查策略组当前选项后刷新。"
+        default:
+            return "这条线路当前不能查询公网出口，请检查 Mihomo 线路配置后刷新。"
+        }
+    }
+}
+
+private struct ExitInspectorCard: View {
+    @ObservedObject var controller: ExitInspectorController
+    let source: ExitProbeSource
+    let refresh: () -> Void
+    @ViewState private var expanded = false
+    @ViewState private var selectedGroup = ""
+    @ViewState private var selectedNode = ""
+
+    private var groups: [ExitProbeGroup] { controller.inventory?.groups ?? [] }
+    private var group: ExitProbeGroup? { groups.first { $0.name == selectedGroup } ?? groups.first }
+    private var queryNode: String? {
+        guard let group, group.chain.isEmpty else { return nil }
+        return selectedNode.isEmpty ? (group.node.isEmpty ? group.nodes.first : group.node) : selectedNode
+    }
+    private var request: ExitProbeRequest? {
+        group.map { ExitProbeRequest(source: source, group: $0.name, chain: $0.chain, node: queryNode) }
+    }
+    private var issueMessage: String? {
+        group.flatMap { ExitProbeIssuePresentation.message(issue: $0.issue, chain: $0.chain) }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            DashboardDisclosureButton(isExpanded: $expanded) {
+                Label("出口检查", systemImage: "network").font(.headline)
+                Spacer(minLength: 8)
+                Text("按需查询").font(.callout).flightSecondaryText()
+            }
+            .accessibilityIdentifier("egress-inspector")
+            if expanded {
+                Text("查询指定策略组或节点的实际公网出口。检查使用专用探测路径，不会改变生产线路。")
+                    .font(.callout).flightSecondaryText().fixedSize(horizontal: false, vertical: true)
+                if controller.inventoryLoading {
+                    HStack(spacing: 8) { ProgressView().controlSize(.small); Text("正在读取可查询线路…") }
+                        .font(.callout).flightSecondaryText()
+                } else if let error = controller.inventoryError {
+                    Label(error, systemImage: "exclamationmark.triangle").font(.callout)
+                        .foregroundColor(Color(nsColor: .systemOrange)).fixedSize(horizontal: false, vertical: true)
+                    Button("重新读取") { controller.loadInventory(source, force: true) }
+                } else if let group {
+                    HStack(alignment: .bottom, spacing: 12) {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("策略组").font(.caption).flightSecondaryText()
+                            Picker("策略组", selection: Binding(get: { group.name }, set: { chooseGroup($0) })) {
+                                ForEach(groups) { Text(verbatim: $0.name).tag($0.name) }
+                            }.labelsHidden().frame(minWidth: 220)
+                        }
+                        if group.chain.isEmpty && !group.nodes.isEmpty {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("节点").font(.caption).flightSecondaryText()
+                                Picker("节点", selection: Binding(get: { queryNode ?? "" }, set: { selectedNode = $0 })) {
+                                    ForEach(group.nodes, id: \.self) { Text(verbatim: $0).tag($0) }
+                                }.labelsHidden().frame(minWidth: 260)
+                            }
+                        } else {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("当前前置").font(.caption).flightSecondaryText()
+                                Text(verbatim: group.node.isEmpty ? "未读取" : group.node).lineLimit(1).truncationMode(.middle)
+                                    .frame(minWidth: 220, alignment: .leading)
+                            }
+                        }
+                        Button {
+                            if let request { controller.observe(request, completion: refresh) }
+                        } label: { Label("查询出口", systemImage: "arrow.clockwise") }
+                        .accessibilityIdentifier("egress-inspector-query")
+                        .disabled(request == nil || !ExitProbeIssuePresentation.canProbe(issue: group.issue)
+                                  || controller.loadingRequest != nil)
+                        if controller.loadingRequest == request { ProgressView().controlSize(.small) }
+                    }
+                    if let issueMessage {
+                        Label(issueMessage, systemImage: "exclamationmark.triangle")
+                            .font(.callout).foregroundColor(Color(nsColor: .systemOrange))
+                            .fixedSize(horizontal: false, vertical: true)
+                    } else if let request, let observation = controller.observation(for: request) {
+                        ExitObservationDetail(observation: observation, chain: group.chain, title: "本次查询")
+                    } else if let request, let error = controller.error(for: request) {
+                        Label(error, systemImage: "exclamationmark.triangle").font(.callout)
+                            .foregroundColor(Color(nsColor: .systemOrange)).fixedSize(horizontal: false, vertical: true)
+                    }
+                } else {
+                    Text("当前内核没有可独立查询的物理节点。").font(.callout).flightSecondaryText()
+                }
+            }
+        }
+        .dashboardCard()
+        .onChange(of: expanded) { if $0 { controller.loadInventory(source) } }
+        .onChange(of: controller.inventory) { inventory in
+            guard let first = inventory?.groups.first else { selectedGroup = ""; selectedNode = ""; return }
+            chooseGroup(first.name)
+        }
+    }
+
+    private func chooseGroup(_ name: String) {
+        selectedGroup = name
+        guard let choice = groups.first(where: { $0.name == name }) else { selectedNode = ""; return }
+        selectedNode = choice.chain.isEmpty ? (choice.nodes.contains(choice.node) ? choice.node : choice.nodes.first ?? "") : ""
     }
 }

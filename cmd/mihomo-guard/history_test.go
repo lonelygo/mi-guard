@@ -162,7 +162,7 @@ groups: [{name: primary, chain: "Exit / JP"}, {name: standalone, mode: selector}
 	out, err := captureHistory(t, "-c", path)
 	var got DashboardSnapshot
 	if err != nil || json.Unmarshal(out, &got) != nil || len(got.Groups) != 2 || got.Groups[0].Chain != "Exit / JP" ||
-		!got.Groups[1].Configured || got.Groups[1].Name != "standalone" || got.Groups[1].Node != "" || got.Groups[1].Since != nil {
+		!got.Groups[1].Configured || got.Groups[1].Role != "managed" || got.Groups[1].Name != "standalone" || got.Groups[1].Node != "" || got.Groups[1].Since != nil {
 		t.Fatalf("unobserved configured groups: %s, %v", out, err)
 	}
 	if _, err := os.Stat(filepath.Join("config", "records")); !errors.Is(err, os.ErrNotExist) {
@@ -222,6 +222,18 @@ groups: [{name: primary, chain: "Exit / JP"}, {name: standalone, mode: selector}
 	observe("primary", "HK/01", since, true)
 	observe("primary", "HK/01", lastSeen, false)
 	observe("retired", "https://private.example/old-node", at, false)
+	for _, observation := range []history.ExitObservation{
+		{At: lastSeen, Group: "primary", Chain: "Exit / JP", Node: "HK/01", IP: "1.1.1.1", Country: "us", Colo: "hkg", Warp: "off"},
+		{At: at.Add(2 * time.Hour), Group: "primary", Chain: "Exit / JP", Node: "earlier", IP: "8.8.8.8", Country: "US", Colo: "LAX"},
+		// Same group and node through another path must not appear as current.
+		{At: lastSeen.Add(time.Minute), Group: "primary", Node: "HK/01", IP: "9.9.9.9", Country: "US"},
+	} {
+		if err := store.RecordExit(ctx, observation); errors.Is(err, history.ErrAnalyticsUnavailable) {
+			t.Skip("SQLite egress persistence is unavailable without cgo")
+		} else if err != nil {
+			t.Fatal(err)
+		}
+	}
 	out, err = captureHistory(t, "-c", path)
 	if err != nil {
 		t.Fatal(err)
@@ -246,12 +258,14 @@ groups: [{name: primary, chain: "Exit / JP"}, {name: standalone, mode: selector}
 		t.Errorf("profiled failure: %+v", failed)
 	}
 	group, retired := got.Groups[0], got.Groups[2]
-	if !group.Configured || group.Name != "primary" || group.Chain != "Exit / JP" || group.Node != "HK/01" || !group.GuardSelected ||
+	if !group.Configured || group.Role != "managed" || group.Name != "primary" || group.Chain != "Exit / JP" || group.Node != "HK/01" || !group.GuardSelected ||
 		group.Since == nil || !group.Since.Equal(since) || group.LastSeen == nil || !group.LastSeen.Equal(lastSeen) ||
-		group.LongestNode != "earlier" || group.LongestSeconds != 7200.5 {
+		group.LongestNode != "earlier" || group.LongestSeconds != 7200.5 || group.Egress == nil ||
+		group.Egress.IP != "1.1.1.1" || group.Egress.Country != "US" || group.Egress.Colo != "HKG" || group.Egress.Chain != "Exit / JP" ||
+		group.LongestEgress == nil || group.LongestEgress.IP != "8.8.8.8" || group.LongestEgress.Node != "earlier" {
 		t.Errorf("bounded observed selection: %+v", group)
 	}
-	if retired.Name != "retired" || retired.Configured || retired.GuardSelected || retired.Node == "" || retired.LongestNode != "" || retired.LongestSeconds != 0 {
+	if retired.Name != "retired" || retired.Configured || retired.Role != "observed" || retired.GuardSelected || retired.Node == "" || retired.LongestNode != "" || retired.LongestSeconds != 0 {
 		t.Errorf("retired group: %+v", retired)
 	}
 	for _, private := range []string{root, "controller-secret", "private.example", "://", "token=", "192.0.2.80", "absent-core", "custom.json", "dial tcp"} {
@@ -277,7 +291,90 @@ groups: [{name: primary, chain: "Exit / JP"}, {name: standalone, mode: selector}
 	}
 	checkKeys(out, "budgetBytes usedBytes pendingBytes cycleStart cycleEnd lastSweep samples groups decisions")
 	checkKeys(wire.Samples[0], "time node provider scope kind mbps latencyMS bytes attempts failures error streams requestedBytes target")
-	checkKeys(wire.Groups[1], "name chain configured node since lastSeen guardSelected longestNode longestSeconds")
+	checkKeys(wire.Groups[0], "name chain configured role node since lastSeen guardSelected longestNode longestSeconds egress longestEgress")
+	checkKeys(wire.Groups[1], "name chain configured role node since lastSeen guardSelected longestNode longestSeconds")
+	var groupWire struct {
+		Egress        json.RawMessage `json:"egress"`
+		LongestEgress json.RawMessage `json:"longestEgress"`
+	}
+	if err := json.Unmarshal(wire.Groups[0], &groupWire); err != nil {
+		t.Fatal(err)
+	}
+	checkKeys(groupWire.Egress, "at group chain node ip country colo warp")
+	checkKeys(groupWire.LongestEgress, "at group chain node ip country colo warp")
+}
+
+func TestDashboardGroupsIncludeConfiguredFollowerAndMatchExitIdentityExactly(t *testing.T) {
+	current := time.Date(2026, time.December, 10, 7, 30, 0, 0, time.UTC)
+	cfg := config.Config{
+		Groups:    []config.Group{{Name: "warp", Chain: "US-WARP", Direct: "legacy-direct"}},
+		Selection: config.Selection{SyncDirect: true, FollowGroups: map[string]string{"warp": "US direct"}},
+	}
+	selections := map[string]history.SelectionTenure{
+		"warp":      {Node: "front/1", Since: current, LastSeen: current, Longest: map[string]time.Duration{"front/1": time.Hour}},
+		"US direct": {Node: "exit/1", Since: current, LastSeen: current, Longest: map[string]time.Duration{"exit/1": 2 * time.Hour}},
+	}
+	exits := []history.ExitObservation{
+		{At: current, Group: "warp", Chain: "US-WARP", Node: "front/1", IP: "1.1.1.1"},
+		{At: current, Group: "warp", Node: "front/1", IP: "9.9.9.9"},
+		{At: current, Group: "US direct", Node: "exit/1", IP: "8.8.8.8"},
+		{At: current, Group: "legacy-direct", Node: "exit/1", IP: "4.2.2.2"},
+	}
+	rows := dashboardGroups(cfg, selections, exits)
+	if len(rows) != 2 || rows[0].Name != "warp" || rows[0].Role != "managed" || rows[1].Name != "US direct" || rows[1].Configured || rows[1].Role != "follower" {
+		t.Fatalf("configured rows = %#v", rows)
+	}
+	if rows[0].Egress == nil || rows[0].Egress.IP != "1.1.1.1" || rows[0].Egress.Chain != "US-WARP" {
+		t.Fatalf("chain exit identity = %#v", rows[0].Egress)
+	}
+	if rows[1].Egress == nil || rows[1].Egress.IP != "8.8.8.8" || rows[1].Egress.Chain != "" {
+		t.Fatalf("direct exit identity = %#v", rows[1].Egress)
+	}
+	empty := dashboardGroups(cfg, map[string]history.SelectionTenure{}, nil)
+	if len(empty) != 2 || empty[1].Name != "US direct" || empty[1].Configured || empty[1].Role != "follower" || empty[1].Node != "" || empty[1].Egress != nil {
+		t.Fatalf("unobserved configured follower = %#v", empty)
+	}
+}
+
+func TestDashboardGroupsDoNotExposeDisabledFollowerUntilObserved(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, time.December, 10, 7, 45, 0, 0, time.UTC)
+	cfg := config.Config{
+		Groups:    []config.Group{{Name: "warp", Chain: "US-WARP", Direct: "legacy-direct"}},
+		Selection: config.Selection{SyncDirect: false, FollowGroups: map[string]string{"warp": "US direct"}},
+	}
+	rows := dashboardGroups(cfg, nil, nil)
+	if len(rows) != 1 || rows[0].Name != "warp" || rows[0].Role != "managed" {
+		t.Fatalf("disabled follower was exposed before observation: %#v", rows)
+	}
+	rows = dashboardGroups(cfg, map[string]history.SelectionTenure{
+		"US direct": {Node: "exit/1", Since: now, LastSeen: now},
+	}, nil)
+	if len(rows) != 2 || rows[1].Name != "US direct" || rows[1].Role != "observed" || rows[1].Configured {
+		t.Fatalf("disabled historical follower semantics = %#v", rows)
+	}
+}
+
+func TestDashboardGroupsPreserveExactSafeNamesAndHashSensitiveHistory(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, time.December, 10, 8, 0, 0, 0, time.UTC)
+	const sensitive = " https://private.example/group "
+	cfg := config.Config{Groups: []config.Group{{Name: " managed ", Chain: " chain "}}}
+	selections := map[string]history.SelectionTenure{
+		" managed ": {Node: " node ", Since: now, LastSeen: now},
+		sensitive:   {Node: sensitive, Since: now, LastSeen: now},
+	}
+	exits := []history.ExitObservation{{At: now, Group: " managed ", Chain: " chain ", Node: " node ", IP: "1.1.1.1"}}
+	rows := dashboardGroups(cfg, selections, exits)
+	if len(rows) != 2 || rows[0].Name != " managed " || rows[0].Chain != " chain " || rows[0].Node != " node " || rows[0].Egress == nil {
+		t.Fatalf("safe exact labels = %#v", rows)
+	}
+	if rows[1].Name == sensitive || rows[1].Node == sensitive || rows[1].Name != rows[1].Node || !strings.HasPrefix(rows[1].Name, "私有地址 · ") {
+		t.Fatalf("sensitive labels were exposed: %#v", rows[1])
+	}
+	if rows[1].Role != "observed" || rows[1].Configured {
+		t.Fatalf("historical role = %#v", rows[1])
+	}
 }
 
 func TestHistoryRejectsMalformedFilesWithoutOutputOrMutation(t *testing.T) {

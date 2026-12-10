@@ -14,6 +14,7 @@ private struct DashboardWindowTests {
         let suite = "com.lonelygo.mi-guard.test.\(UUID().uuidString)"
         let preferences = UserDefaults(suiteName: suite)!
         defer { preferences.removePersistentDomain(forName: suite) }
+        try await testExitInspectorController()
         precondition(FlightAppearanceChoice.stored(in: preferences) == .automatic)
         precondition(FlightAppearanceChoice.automatic.usesDracula(colorScheme: .dark))
         precondition(!FlightAppearanceChoice.automatic.usesDracula(colorScheme: .light))
@@ -31,8 +32,10 @@ private struct DashboardWindowTests {
             body: "链路故障恢复：洛杉矶 · LA 02 → 洛杉矶 · LA 01",
             deliveredAt: Date(), configPath: config.path, decisionID: "fixture-switch"
         ))
+        let egressLoader = ExitProbeLoaderFixture()
         let controller = DashboardController(reader: URL(fileURLWithPath: args[1]), preferences: preferences,
-                                             notificationInbox: inbox)
+                                             notificationInbox: inbox,
+                                             exitInspector: ExitInspectorController(loader: egressLoader))
         defer { controller.stop() }
         precondition(controller.notificationRecords.map(\.id) == ["fixture-switch-notification"])
         controller.focusNotification("fixture-switch-notification")
@@ -79,7 +82,7 @@ private struct DashboardWindowTests {
         if args.count == 3 {
             let directory = URL(fileURLWithPath: args[2], isDirectory: true)
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            try await render(controller, config: config, inbox: inbox, into: directory)
+            try await render(controller, config: config, inbox: inbox, egressLoader: egressLoader, into: directory)
         }
         print("Dashboard source, refresh and offline history tests passed")
     }
@@ -128,6 +131,101 @@ private struct DashboardWindowTests {
         precondition(latency.latencyFactor == 1.5 && latency.latencyThresholdMS == nil)
         precondition(DecisionEvidencePresentation.validationLabel(latency.evidence[0], recovery: false)?.contains("抖动阈值") == true)
         precondition(DecisionEvidencePresentation.validationLabel(latency.evidence[1], recovery: false)?.contains("缺少有效") == true)
+    }
+
+    private static func testExitInspectorController() async throws {
+        let loader = ExitProbeLoaderFixture()
+        let controller = ExitInspectorController(loader: loader)
+        let source = ExitProbeSource(readerURL: URL(fileURLWithPath: "/private/tmp/mi guard"),
+                                     configURL: URL(fileURLWithPath: "/private/tmp/guard config.yaml"))
+        precondition(ExitProbeCommand.inventoryArguments(source: source) ==
+                     ["egress", "-c", "/private/tmp/guard config.yaml", "--list"])
+        let direct = ExitProbeRequest(source: source, group: "美国节点", chain: "", node: "US2")
+        precondition(ExitProbeCommand.observationArguments(request: direct) ==
+                     ["egress", "-c", "/private/tmp/guard config.yaml", "-g", "美国节点", "--node", "US2"])
+        let chained = ExitProbeRequest(source: source, group: "WARP-US", chain: "US-WARP", node: nil)
+        precondition(ExitProbeCommand.observationArguments(request: chained) ==
+                     ["egress", "-c", "/private/tmp/guard config.yaml", "-g", "WARP-US"])
+        let inventoryWire = #"{"groups":[{"name":"WARP-SG","chain":"SG-WARP","node":"SG3","nodes":[],"issue":"fixed-listener-required"},{"name":"美国节点","chain":"","node":"US1","nodes":["US1"]}]}"#
+        let decodedInventory = try DashboardSnapshot.decoder.decode(ExitProbeInventory.self, from: Data(inventoryWire.utf8))
+        precondition(decodedInventory.groups[0].issue == "fixed-listener-required")
+        precondition(decodedInventory.groups[1].issue == nil)
+        precondition(ExitProbeIssuePresentation.message(issue: "fixed-listener-required", chain: "SG-WARP") ==
+                     "要查询这条链，请在 Mihomo 的 listeners 中添加本机 mixed 监听，并将 proxy 设为『SG-WARP』。")
+        precondition(ExitProbeIssuePresentation.message(issue: "route-unavailable", chain: "SG-WARP")?.contains("当前路径") == true)
+        precondition(ExitProbeIssuePresentation.canProbe(issue: nil))
+        precondition(!ExitProbeIssuePresentation.canProbe(issue: "fixed-listener-required"))
+
+        controller.loadInventory(source)
+        precondition(controller.inventoryLoading && loader.inventorySources == [source])
+        loader.completeInventory(.success(ExitProbeInventory(groups: [
+            ExitProbeGroup(name: "美国节点", chain: "", node: "US1", nodes: ["US1", "US2"]),
+            ExitProbeGroup(name: "WARP-US", chain: "US-WARP", node: "US1", nodes: [])
+        ])))
+        try await Task.sleep(nanoseconds: 20_000_000)
+        precondition(controller.inventory?.groups.count == 2 && !controller.inventoryLoading)
+
+        controller.observe(direct)
+        loader.completeObservation(.success(ExitObservation(
+            at: Date(timeIntervalSince1970: 10), group: "美国节点", chain: nil, node: "US2",
+            ip: "198.51.100.2", country: "US", colo: "LAX", warp: "off"
+        )))
+        try await Task.sleep(nanoseconds: 20_000_000)
+        precondition(controller.observation(for: direct)?.ip == "198.51.100.2")
+
+        controller.observe(chained)
+        loader.completeObservation(.success(ExitObservation(
+            at: Date(timeIntervalSince1970: 20), group: "WARP-US", chain: "US-WARP", node: "other",
+            ip: "203.0.113.2", country: "US", colo: nil, warp: "on"
+        )))
+        try await Task.sleep(nanoseconds: 20_000_000)
+        precondition(controller.observation(for: chained)?.ip == "203.0.113.2")
+        let historyTime = Date(timeIntervalSince1970: 30)
+        let switched = LedgerGroup(name: "WARP-US", chain: "US-WARP", configured: true, node: "US1",
+                                   since: historyTime, lastSeen: historyTime, guardSelected: true,
+                                   longestNode: "US1", longestSeconds: 1)
+        let stale = ExitObservation(at: Date(timeIntervalSince1970: 20), group: "WARP-US", chain: "US-WARP",
+                                    node: "other", ip: "203.0.113.2", country: "US", colo: nil, warp: "on")
+        let fresh = ExitObservation(at: Date(timeIntervalSince1970: 40), group: "WARP-US", chain: "US-WARP",
+                                    node: "other", ip: "203.0.113.3", country: "US", colo: nil, warp: "on")
+        precondition(ExitObservationPresentation.active(stale, for: switched) == nil)
+        precondition(ExitObservationPresentation.active(fresh, for: switched)?.ip == "203.0.113.3")
+        precondition(ExitObservationPresentation.nodeLabel(chain: "US-WARP") == "观测时前置")
+        precondition(ExitObservationPresentation.nodeLabel(chain: "") == "实测节点")
+
+        let stored = ExitObservation(at: Date(timeIntervalSince1970: 35), group: "WARP-US", chain: "US-WARP",
+                                     node: "US1", ip: "203.0.113.35", country: "US", colo: nil, warp: "on")
+        let olderManual = ExitObservation(at: Date(timeIntervalSince1970: 34), group: "WARP-US", chain: "US-WARP",
+                                          node: "US1", ip: "203.0.113.34", country: "US", colo: nil, warp: "on")
+        let newerManual = ExitObservation(at: Date(timeIntervalSince1970: 36), group: "WARP-US", chain: "US-WARP",
+                                          node: "US1", ip: "203.0.113.36", country: "US", colo: nil, warp: "on")
+        precondition(ExitObservationPresentation.detail(active: olderManual, stored: stored, for: switched)?.ip == "203.0.113.35")
+        precondition(ExitObservationPresentation.detail(active: newerManual, stored: stored, for: switched)?.ip == "203.0.113.36")
+        precondition(ExitObservationPresentation.compact(active: olderManual, stored: stored, for: switched)?.ip == "203.0.113.35")
+        precondition(ExitObservationPresentation.compact(active: newerManual, stored: stored, for: switched)?.ip == "203.0.113.36")
+        precondition(ExitObservationPresentation.compact(active: fresh, stored: stored, for: switched)?.ip == "203.0.113.35")
+        precondition(ExitObservationPresentation.detail(active: fresh, stored: stored, for: switched)?.ip == "203.0.113.3")
+        precondition(ExitObservationPresentation.compact(active: fresh, stored: nil, for: switched) == nil)
+
+        controller.observe(direct)
+        loader.completeObservation(.success(ExitObservation(
+            at: Date(), group: "美国节点", chain: nil, node: "US3",
+            ip: "192.0.2.3", country: "US", colo: nil, warp: nil
+        )))
+        try await Task.sleep(nanoseconds: 20_000_000)
+        precondition(controller.observation(for: direct) == nil)
+        precondition(controller.error(for: direct)?.contains("其他线路或节点") == true)
+
+        controller.observe(chained)
+        let pending = loader.observationTokens.last!
+        controller.reset()
+        precondition(pending.cancelled && controller.inventory == nil && controller.loadingRequest == nil)
+        loader.completeObservation(.success(ExitObservation(
+            at: Date(), group: "WARP-US", chain: "US-WARP", node: "US1",
+            ip: "192.0.2.4", country: "US", colo: nil, warp: "on"
+        )))
+        try await Task.sleep(nanoseconds: 20_000_000)
+        precondition(controller.observation(for: chained) == nil)
     }
 
     private static func testTransientNotificationFocus(in directory: URL, reader: URL,
@@ -269,7 +367,7 @@ private struct DashboardWindowTests {
     }
 
     private static func render(_ controller: DashboardController, config: URL, inbox: NotificationInboxStore,
-                               into directory: URL) async throws {
+                               egressLoader: ExitProbeLoaderFixture, into directory: URL) async throws {
         let app = NSApplication.shared
         app.setActivationPolicy(.accessory)
         app.finishLaunching()
@@ -312,7 +410,8 @@ private struct DashboardWindowTests {
         view.present(legacySummaryClick)
         precondition(controller.section == .overview && controller.requestedDecisionID == nil)
         try await waitForRead(controller)
-        try await verifyInteractions(view, controller: controller, config: config, inbox: inbox)
+        try await verifyInteractions(view, controller: controller, config: config, inbox: inbox,
+                                     egressLoader: egressLoader, previewDirectory: directory)
         view.showSettings(nil)
         if let settings = view.settingsWindow {
             settings.appearance = NSAppearance(named: .darkAqua)
@@ -362,7 +461,9 @@ private struct DashboardWindowTests {
     }
 
     private static func verifyInteractions(_ dashboard: DashboardWindow, controller: DashboardController,
-                                           config: URL, inbox: NotificationInboxStore) async throws {
+                                           config: URL, inbox: NotificationInboxStore,
+                                           egressLoader: ExitProbeLoaderFixture,
+                                           previewDirectory: URL) async throws {
         dashboard.installMenus()
         try await verifyDisclosurePointerArea()
         controller.useConfig(config, remember: true)
@@ -400,6 +501,40 @@ private struct DashboardWindowTests {
         controller.section = .selections
         try await settle(dashboard.window)
         precondition(controller.snapshot?.groups.map(\.name) == ["亚太优选", "美西优选", "亚洲直出", "美国直出"])
+        try await capture(dashboard.window, at: previewDirectory.appendingPathComponent("selections-base.png"))
+        try pointerClick(CGPoint(x: 620, y: 535), in: dashboard.window)
+        try await settle(dashboard.window)
+        try await capture(dashboard.window, at: previewDirectory.appendingPathComponent("selections-expanded.png"))
+        let requestedExit = ExitProbeRequest(
+            source: ExitProbeSource(readerURL: controller.readerURL, configURL: controller.configURL),
+            group: "美西优选", chain: "美西出口", node: nil
+        )
+        controller.exitInspector.observe(requestedExit, completion: controller.refresh)
+        let launchedExit = try require(egressLoader.observationRequests.last, "missing current-exit request")
+        precondition(launchedExit == requestedExit)
+        precondition(requestedExit.group == "美西优选" && requestedExit.chain == "美西出口" && requestedExit.node == nil)
+        egressLoader.completeObservation(.success(ExitObservation(
+            at: Date(), group: "美西优选", chain: "美西出口", node: "洛杉矶 · LA 02",
+            ip: "2001:db8:85a3::8a2e:370:7334", country: "US", colo: "LAX", warp: "on"
+        )))
+        try await settle(dashboard.window)
+        precondition(controller.exitInspector.observation(for: requestedExit)?.ip == "2001:db8:85a3::8a2e:370:7334")
+        try await capture(dashboard.window, at: previewDirectory.appendingPathComponent("selections-egress.png"))
+
+        try pointerClick(CGPoint(x: 620, y: 155), in: dashboard.window)
+        try await Task.sleep(nanoseconds: 30_000_000)
+        precondition(egressLoader.inventorySources.last == requestedExit.source)
+        egressLoader.completeInventory(.success(ExitProbeInventory(groups: [
+            ExitProbeGroup(name: "WARP-SG", chain: "SG-WARP", node: "新加坡 · SG 03", nodes: [],
+                           issue: "fixed-listener-required"),
+            ExitProbeGroup(name: "美西优选", chain: "美西出口", node: "洛杉矶 · LA 02", nodes: []),
+            ExitProbeGroup(name: "美国直出", chain: "", node: "洛杉矶 · LA 01",
+                           nodes: ["洛杉矶 · LA 01", "洛杉矶 · LA 02"]),
+            ExitProbeGroup(name: "临时组", chain: "", node: "边缘节点", nodes: ["边缘节点"])
+        ])))
+        try await settle(dashboard.window)
+        precondition(controller.exitInspector.inventory?.groups.map(\.name) == ["WARP-SG", "美西优选", "美国直出", "临时组"])
+        try await capture(dashboard.window, at: previewDirectory.appendingPathComponent("selections-inspector.png"))
         controller.focusDecision("fixture-switch")
         try await waitForRead(controller)
         try await settle(dashboard.window)
@@ -649,6 +784,11 @@ private struct DashboardWindowTests {
         return value
     }
 
+    private static func require<T>(_ value: T?, _ message: String) throws -> T {
+        guard let value else { throw HelperError(message) }
+        return value
+    }
+
     private static func popUp(named name: String, in window: NSWindow) -> NSPopUpButton? {
         allSubviews(window.contentView).compactMap { $0 as? NSPopUpButton }.first { $0.accessibilityLabel() == name }
     }
@@ -673,5 +813,49 @@ private struct DashboardWindowTests {
         let image = try surface.sRGBSnapshot()
         guard let png = image.representation(using: .png, properties: [:]) else { throw HelperError("cannot encode dashboard image") }
         try png.write(to: url, options: .atomic)
+    }
+}
+
+private final class ExitProbeTokenFixture: ExitProbeCancellable {
+    private(set) var cancelled = false
+    func cancel() { cancelled = true }
+}
+
+private final class ExitProbeLoaderFixture: ExitProbeLoading {
+    private(set) var inventorySources: [ExitProbeSource] = []
+    private(set) var observationRequests: [ExitProbeRequest] = []
+    private(set) var inventoryTokens: [ExitProbeTokenFixture] = []
+    private(set) var observationTokens: [ExitProbeTokenFixture] = []
+    private var inventoryCompletion: ((Result<ExitProbeInventory, Error>) -> Void)?
+    private var observationCompletion: ((Result<ExitObservation, Error>) -> Void)?
+
+    func loadInventory(source: ExitProbeSource,
+                       completion: @escaping (Result<ExitProbeInventory, Error>) -> Void) throws
+        -> ExitProbeCancellable {
+        inventorySources.append(source)
+        inventoryCompletion = completion
+        let token = ExitProbeTokenFixture()
+        inventoryTokens.append(token)
+        return token
+    }
+
+    func loadObservation(request: ExitProbeRequest,
+                         completion: @escaping (Result<ExitObservation, Error>) -> Void) throws
+        -> ExitProbeCancellable {
+        observationRequests.append(request)
+        observationCompletion = completion
+        let token = ExitProbeTokenFixture()
+        observationTokens.append(token)
+        return token
+    }
+
+    func completeInventory(_ result: Result<ExitProbeInventory, Error>) {
+        inventoryCompletion?(result)
+        inventoryCompletion = nil
+    }
+
+    func completeObservation(_ result: Result<ExitObservation, Error>) {
+        observationCompletion?(result)
+        observationCompletion = nil
     }
 }

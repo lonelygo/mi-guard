@@ -168,6 +168,17 @@ daemon 的完整扫描、快筛和复测固定单流。以完整扫描为例，1
 - **飞行地图**使用随 App 离线提供的 Natural Earth 矢量底图，以东经 150° 居中。东亚到北美的航线完整穿过太平洋。默认显示直连、普通策略组和链式代理，可在「关注线路」筛选本次出现的组或节点。地图和连接列表随选择联动。[Natural Earth 地图数据](https://www.naturalearthdata.com/about/terms-of-use/)
 - **通知记录**保存最近 200 条扫描和换线通知。点击系统横幅会在 App 内展开该条原文。带有关联决策的换线通知可以继续打开当次选线详情。升级时，仍在通知中心的旧消息也可导入。
 
+在「线路选用 → 策略组状态」展开一组，点「查询当前出口」即可查看和复制公网 IPv4 或 IPv6。选美国或狮城等普通组可查机场节点直出，选 WARP 前置组可查穿过整条链的最终出口。展开「出口检查」还可以点选普通组里的备用节点。查询只发一个轻量请求，使用固定监听或专用测速组，生产组继续使用原节点。
+
+每条观测带有时间。默认查询服务 Cloudflare Trace 返回的地区、接入机房（colo）和 WARP 状态会随 IP 一起显示，各服务可能对同一 IP 有不同的地区判断。已启用地区检查的守护进程会复用原有请求更新出口记录。当前节点和最长选用节点各自显示最近一次匹配的观测。
+
+链式组提示需要专属监听时，在 Mihomo 的持久覆写中加入一条仅绑定回环的监听。将下例的 `proxy` 改为链节点全名，并选择空闲端口。Mihomo 重新加载后即可查询，手动查 IP 可以独立于守护进程的 `expected_geo` 地区检查使用。
+
+```yaml
+listeners:
+  - { name: egress-sg, type: mixed, listen: 127.0.0.1, port: 17989, proxy: "SG-WARP" }
+```
+
 实时地图在前台约每秒从本机 Mihomo 的 HTTP `/connections` 读取活跃连接，按两次读数的实际间隔计算速率。线宽随上下行合计速率变化，上传光点沿线路前进，下载光点反向移动，各自的速度跟随对应方向的速率。静默线路变淡，查看历史、窗口转为非活动或系统开启「减少动态效果」时显示静态飞线。[Mihomo 连接接口](https://github.com/MetaCubeX/mihomo/blob/v1.19.34/hub/route/connections.go)
 
 把指针移到航段或地区落点上即可查看线路，点击可固定详情，按 Esc 收起。「线路排行」也支持悬停和上下方向键。详情显示匹配的规则、实时上下行、活跃连接数和累计流量，按当前合计速率列出最多三个目标。同一网站有多条连接时，还会显示最快一条连接的协议和速率。
@@ -206,17 +217,20 @@ daemon 每 10 秒观察一次活跃连接，累计已观测的字节增量。「
 
 ### 历史文件和命令
 
-`history.file` 和相邻的 `.selections.json` 记录预算、测速样本和选用跨度。各组已完成测速的延迟总和及有效次数保存在 `<文件名>.latency.json`，重启后继续使用。首次产生新决策或航线增量时，guard 在同目录创建 `<文件名>.analytics.sqlite3`，使用系统 SQLite 保存最近 1,000 次决策和 93 天的航线观测。通知正文存放在当前用户的 `~/Library/Application Support/mi-guard/notifications.json`。
+`history.file` 和相邻的 `.selections.json` 记录预算、测速样本和选用跨度。各组已完成测速的延迟总和及有效次数保存在 `<文件名>.latency.json`，重启后继续使用。同目录的 `<文件名>.analytics.sqlite3` 保存最近 1,000 次决策、93 天的航线观测，以及按组、链和节点记录的最近出口 IP。通知正文存放在当前用户的 `~/Library/Application Support/mi-guard/notifications.json`。
 
 ```sh
 mihomo-guard history                    # 本地测速、选用和近期决策
 mihomo-guard history --decision ID      # 通知对应的具体决策
+mihomo-guard egress --list              # 当前内核中可以查询出口的组及节点
+mihomo-guard egress -g "组全名"          # 查询当前路径的公网出口
+mihomo-guard egress -g "普通组全名" --node "节点全名"
 mihomo-guard flights                    # 实时地区汇总及可读的历史窗口，JSON
 mihomo-guard flights --watch            # 按行输出地图快照
 mihomo-guard flights --watch --connections  # 含连接目标及本次观测用量，约每秒一帧
 ```
 
-所有命令均支持 `-c path_to_your_guard_config.yaml`。「概览」「节点分析」「线路选用」从本地文件读取，`⌘R` 刷新。内核离线时，已入库的航线历史也可继续查看。
+所有命令均支持 `-c path_to_your_guard_config.yaml`。`⌘R` 刷新本地历史。查询新出口需要内核在线，并已配置返回 `ip=` 字段的 `speedtest.trace_url`。内核离线时仍可查看已记录的出口 IP 和航线历史。
 
 ## 登录时运行与系统通知
 

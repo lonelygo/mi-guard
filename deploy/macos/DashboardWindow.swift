@@ -16,6 +16,7 @@ final class DashboardController: ObservableObject {
     @Published private(set) var appearanceChoice: FlightAppearanceChoice
 
     let readerURL: URL
+    let exitInspector: ExitInspectorController
     private let preferences: UserDefaults
     private let notificationInbox: NotificationInboxStore
     private var transientNotifications: [NotificationRecord] = []
@@ -25,10 +26,12 @@ final class DashboardController: ObservableObject {
 
     init(reader: URL = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/mihomo-guard"),
          preferences: UserDefaults = .standard,
-         notificationInbox: NotificationInboxStore = NotificationInboxStore()) {
+         notificationInbox: NotificationInboxStore = NotificationInboxStore(),
+         exitInspector: ExitInspectorController? = nil) {
         self.readerURL = reader
         self.preferences = preferences
         self.notificationInbox = notificationInbox
+        self.exitInspector = exitInspector ?? ExitInspectorController()
         appearanceChoice = FlightAppearanceChoice.stored(in: preferences)
         if let path = preferences.string(forKey: configKey), path.hasPrefix("/") {
             configURL = URL(fileURLWithPath: path)
@@ -61,6 +64,7 @@ final class DashboardController: ObservableObject {
         }
         if source != configURL {
             stop()
+            exitInspector.reset()
             snapshot = nil
             problem = nil
             configURL = source

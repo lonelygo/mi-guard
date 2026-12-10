@@ -14,10 +14,11 @@ struct DashboardSnapshot: Decodable, Sendable {
     let decisions: [DecisionRecord]?
     let selectedDecision: DecisionRecord?
     let decisionWarning: String?
+    var egressWarning: String? = nil
 
     var decisionHistory: [DecisionRecord] { decisions ?? [] }
 
-    static func decode(_ data: Data) throws -> DashboardSnapshot {
+    static var decoder: JSONDecoder {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .custom { decoder in
             let container = try decoder.singleValueContainer()
@@ -28,8 +29,10 @@ struct DashboardSnapshot: Decodable, Sendable {
             }
             return date
         }
-        return try decoder.decode(Self.self, from: data)
+        return decoder
     }
+
+    static func decode(_ data: Data) throws -> DashboardSnapshot { try decoder.decode(Self.self, from: data) }
 }
 
 struct DecisionRecord: Decodable, Hashable, Identifiable, Sendable {
@@ -127,4 +130,40 @@ struct LedgerGroup: Decodable, Hashable, Sendable {
     let guardSelected: Bool
     let longestNode: String
     let longestSeconds: Double
+    var role: LedgerGroupRole? = nil
+    var egress: ExitObservation? = nil
+    var longestEgress: ExitObservation? = nil
+
+    var effectiveRole: LedgerGroupRole { role ?? (configured ? .managed : .observed) }
+    var canProbeExit: Bool { effectiveRole == .managed || effectiveRole == .follower }
+}
+
+enum LedgerGroupRole: String, Decodable, Hashable, Sendable {
+    case managed, follower, observed
+}
+
+struct ExitObservation: Decodable, Hashable, Sendable {
+    let at: Date
+    let group: String
+    let chain: String?
+    let node: String
+    let ip: String
+    let country: String?
+    let colo: String?
+    let warp: String?
+
+    var chainName: String { chain ?? "" }
+}
+
+struct ExitProbeInventory: Decodable, Hashable, Sendable {
+    let groups: [ExitProbeGroup]
+}
+
+struct ExitProbeGroup: Decodable, Hashable, Identifiable, Sendable {
+    var id: String { name + "\u{0}" + chain }
+    let name: String
+    let chain: String
+    let node: String
+    let nodes: [String]
+    var issue: String? = nil
 }

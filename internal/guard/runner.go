@@ -30,7 +30,8 @@ type Runner struct {
 	NotifyEvent func(kind, title, body, eventID string)
 	Log         *slog.Logger
 
-	geoCheck func(context.Context, config.Group) (probe.GeoResult, error)
+	geoCheck  func(context.Context, config.Group, []string) (probe.GeoResult, error)
+	exitCheck func(context.Context, string, string, time.Duration, probe.RouteCheck) (probe.ExitResult, error)
 }
 
 // A core can be shared by guard configs with different history files. Use a
@@ -92,14 +93,8 @@ func (r *Runner) candidates(ctx context.Context, group string, benchScan, apply 
 	if !ok || bench.Type != "Selector" {
 		return nil, fmt.Errorf("load the dedicated Mihomo selector %s first", model.QuoteName(benchName))
 	}
-	for name, p := range all {
-		usesBench := slices.Contains(p.All, benchName)
-		if name == "GLOBAL" {
-			usesBench = p.Now == benchName
-		}
-		if p.Dialer == benchName || name != benchName && usesBench {
-			return nil, fmt.Errorf("live %s consumes dedicated bench selector %s", model.QuoteName(name), model.QuoteName(benchName))
-		}
+	if err := validateBenchIsolation(all, benchName); err != nil {
+		return nil, err
 	}
 	allowed := make(map[string]bool, len(bench.All))
 	for _, name := range bench.All {
@@ -300,12 +295,39 @@ func (r *Runner) ScanWithProgress(ctx context.Context, nodes []string, kind stri
 	return out, nil
 }
 
-// checkGeo validates the selected WARP exit using a fresh local proxy connection.
+// checkGeo validates the selected exit using the configured live route.
 func (r *Runner) checkGeo(ctx context.Context, g config.Group) (probe.GeoResult, error) {
+	expectedRoute := []string{g.ProbeTarget()}
 	if r.geoCheck != nil {
-		return r.geoCheck(ctx, g)
+		return r.geoCheck(ctx, g, append([]string(nil), expectedRoute...))
 	}
-	return probe.GeoChecked(ctx, g.GeoProxy, r.Cfg.Speed.GeoURL, r.Cfg.Speed.TraceURL, g.ExpectedGeo, r.Cfg.Speed.Timeout, r.route(g.ProbeTarget()))
+	return probe.GeoChecked(ctx, g.GeoProxy, r.Cfg.Speed.GeoURL, r.Cfg.Speed.TraceURL, g.ExpectedGeo, r.Cfg.Speed.Timeout, r.route(expectedRoute...))
+}
+
+// checkGeoObservation reuses the Geo request while independently proving the
+// more specific route identity required for optional exit persistence. A
+// failed exact proof does not turn a successful Geo health check into a
+// recovery signal.
+func (r *Runner) checkGeoObservation(ctx context.Context, g config.Group, exactRoute []string) (probe.GeoResult, error, bool) {
+	if r.geoCheck != nil {
+		result, err := r.geoCheck(ctx, g, append([]string(nil), exactRoute...))
+		return result, err, err == nil
+	}
+	exactProven := true
+	check := func(ctx context.Context, connection net.Conn) error {
+		chain, err := r.Core.VerifiedRoute(ctx, connection, g.ProbeTarget())
+		if err != nil {
+			return err
+		}
+		for _, name := range exactRoute {
+			if !slices.Contains(chain, name) {
+				exactProven = false
+			}
+		}
+		return nil
+	}
+	result, err := probe.GeoChecked(ctx, g.GeoProxy, r.Cfg.Speed.GeoURL, r.Cfg.Speed.TraceURL, g.ExpectedGeo, r.Cfg.Speed.Timeout, check)
+	return result, err, exactProven
 }
 
 func (r *Runner) route(names ...string) probe.RouteCheck {

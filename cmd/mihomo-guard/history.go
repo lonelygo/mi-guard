@@ -31,6 +31,7 @@ type DashboardSnapshot struct {
 	Decisions        []history.Decision `json:"decisions"`
 	SelectedDecision *history.Decision  `json:"selectedDecision,omitempty"`
 	DecisionWarning  string             `json:"decisionWarning,omitempty"`
+	EgressWarning    string             `json:"egressWarning,omitempty"`
 }
 
 type LedgerSample struct {
@@ -51,15 +52,18 @@ type LedgerSample struct {
 }
 
 type LedgerGroup struct {
-	Name           string     `json:"name"`
-	Chain          string     `json:"chain"`
-	Configured     bool       `json:"configured"`
-	Node           string     `json:"node"` // Last recorded selection, as of LastSeen.
-	Since          *time.Time `json:"since"`
-	LastSeen       *time.Time `json:"lastSeen"`
-	GuardSelected  bool       `json:"guardSelected"`
-	LongestNode    string     `json:"longestNode"`
-	LongestSeconds float64    `json:"longestSeconds"`
+	Name           string                   `json:"name"`
+	Chain          string                   `json:"chain"`
+	Configured     bool                     `json:"configured"` // Backward-compatible managed-group flag.
+	Role           string                   `json:"role"`       // managed, follower or observed.
+	Node           string                   `json:"node"`       // Last recorded selection, as of LastSeen.
+	Since          *time.Time               `json:"since"`
+	LastSeen       *time.Time               `json:"lastSeen"`
+	GuardSelected  bool                     `json:"guardSelected"`
+	LongestNode    string                   `json:"longestNode"`
+	LongestSeconds float64                  `json:"longestSeconds"`
+	Egress         *history.ExitObservation `json:"egress,omitempty"`
+	LongestEgress  *history.ExitObservation `json:"longestEgress,omitempty"`
 }
 
 func writeDashboardHistory(out io.Writer, path string) error {
@@ -79,12 +83,18 @@ func writeDashboardHistoryForDecision(out io.Writer, path, decisionID string) er
 	if err != nil {
 		return errors.New("无法读取测速账本或线路选用记录，请检查 history.file 及其 .selections.json 文件的权限和格式")
 	}
+	exitContext, cancelExits := context.WithTimeout(context.Background(), 2*time.Second)
+	exits, exitErr := store.LatestExits(exitContext)
+	cancelExits()
 	result := DashboardSnapshot{
 		BudgetBytes: cfg.Speed.MonthlyBytes, UsedBytes: past.UsedBytes, PendingBytes: past.PendingBytes,
 		CycleStart: past.CycleStart, CycleEnd: past.CycleStart.AddDate(0, 1, 0),
 		Samples:   make([]LedgerSample, 0, len(past.Samples)),
-		Groups:    dashboardGroups(cfg.Groups, past.Selections),
+		Groups:    dashboardGroups(cfg, past.Selections, exits),
 		Decisions: make([]history.Decision, 0),
+	}
+	if exitErr != nil {
+		result.EgressWarning = "无法读取出口观测记录，测速与线路选用历史仍可正常查看。"
 	}
 	if !past.LastSweep.IsZero() {
 		result.LastSweep = &past.LastSweep
@@ -134,27 +144,53 @@ func dashboardSample(s model.Sample) LedgerSample {
 	return row
 }
 
-func dashboardGroups(groups []config.Group, selections map[string]history.SelectionTenure) []LedgerGroup {
-	rows := make([]LedgerGroup, 0, len(groups))
-	configured := make(map[string]bool, len(groups))
-	for _, g := range groups {
-		configured[g.Name] = true
-		rows = append(rows, dashboardGroup(g.Name, g.Chain, true, selections[g.Name]))
+type exitIdentity struct{ group, chain, node string }
+
+const (
+	dashboardRoleManaged  = "managed"
+	dashboardRoleFollower = "follower"
+	dashboardRoleObserved = "observed"
+)
+
+func dashboardGroups(cfg config.Config, selections map[string]history.SelectionTenure, exits []history.ExitObservation) []LedgerGroup {
+	rows := make([]LedgerGroup, 0, len(cfg.Groups))
+	included := make(map[string]bool, len(cfg.Groups))
+	byIdentity := make(map[exitIdentity]history.ExitObservation, len(exits))
+	for _, observation := range exits {
+		byIdentity[exitIdentity{observation.Group, observation.Chain, observation.Node}] = observation
+	}
+	for _, g := range cfg.Groups {
+		included[g.Name] = true
+		rows = append(rows, dashboardGroup(g.Name, g.Chain, dashboardRoleManaged, selections[g.Name], byIdentity))
+	}
+	followers := make(map[string]bool)
+	for _, group := range cfg.Groups {
+		follower := cfg.Selection.Follower(group)
+		if follower != "" && !included[follower] {
+			followers[follower] = true
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(followers)) {
+		included[name] = true
+		rows = append(rows, dashboardGroup(name, "", dashboardRoleFollower, selections[name], byIdentity))
 	}
 	for _, name := range slices.Sorted(maps.Keys(selections)) {
-		if !configured[name] {
-			rows = append(rows, dashboardGroup(name, "", false, selections[name]))
+		if !included[name] {
+			rows = append(rows, dashboardGroup(name, "", dashboardRoleObserved, selections[name], byIdentity))
 		}
 	}
 	return rows
 }
 
-func dashboardGroup(name, chain string, configured bool, tenure history.SelectionTenure) LedgerGroup {
-	row := LedgerGroup{Name: dashboardLabel(name), Chain: dashboardLabel(chain), Configured: configured}
+func dashboardGroup(name, chain, role string, tenure history.SelectionTenure, exits map[exitIdentity]history.ExitObservation) LedgerGroup {
+	row := LedgerGroup{Name: dashboardLabel(name), Chain: dashboardLabel(chain), Configured: role == dashboardRoleManaged, Role: role}
 	if tenure.Node == "" {
 		return row
 	}
 	row.Node, row.Since, row.LastSeen = dashboardLabel(tenure.Node), &tenure.Since, &tenure.LastSeen
+	if observation, ok := exits[exitIdentity{name, chain, tenure.Node}]; ok {
+		row.Egress = dashboardExit(observation)
+	}
 	row.GuardSelected = tenure.GuardSelected
 	var longest time.Duration
 	var longestNode string
@@ -164,13 +200,23 @@ func dashboardGroup(name, chain string, configured bool, tenure history.Selectio
 		}
 	}
 	row.LongestNode, row.LongestSeconds = dashboardLabel(longestNode), longest.Seconds()
+	if observation, ok := exits[exitIdentity{name, chain, longestNode}]; ok {
+		row.LongestEgress = dashboardExit(observation)
+	}
 	return row
+}
+
+func dashboardExit(observation history.ExitObservation) *history.ExitObservation {
+	observation.Group = dashboardLabel(observation.Group)
+	observation.Chain = dashboardLabel(observation.Chain)
+	observation.Node = dashboardLabel(observation.Node)
+	return &observation
 }
 
 // Names are operator- or provider-supplied. Keep a joinable identifier even
 // when a label contains a subscription URL or an absolute file path.
 func dashboardLabel(label string) string {
-	value := strings.TrimPrefix(label, "chain:")
+	value := strings.TrimSpace(strings.TrimPrefix(label, "chain:"))
 	if strings.Contains(value, "://") || strings.HasPrefix(value, "/") || strings.HasPrefix(value, "~/") {
 		digest := sha256.Sum256([]byte(label))
 		return fmt.Sprintf("私有地址 · %x", digest[:8])

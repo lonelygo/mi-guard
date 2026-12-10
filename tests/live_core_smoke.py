@@ -82,7 +82,8 @@ class ProbeHandler(http.server.BaseHTTPRequestHandler):
         if path == "/geo":
             payload = b".google.com\n"
         elif path == "/trace":
-            payload = b"ip=203.0.113.9\ncolo=LAX\nloc=US\n"
+            # Fixture text only. All requests and proxy hops stay on loopback.
+            payload = b"ip=9.9.9.9\ncolo=LAX\nloc=US\nwarp=off\n"
         elif path == "/download":
             if body:
                 STATS.hit(f"Download {self.headers.get('Range', '')}")
@@ -689,6 +690,39 @@ def assert_names(output: str, *names: str) -> None:
         raise AssertionError(f"command output missing {missing}:\n{output}")
 
 
+def check_egress(
+    guard: Path, config: Path, port: int, secret: str, initial: dict[str, str]
+) -> None:
+    args = ["egress", "-c", str(config)]
+    traces = STATS.count("Origin /trace")
+    downloads = STATS.count("Origin /download")
+    targets = {g["name"]: g for g in json.loads(run_guard(guard, *args, "--list"))["groups"]}
+    assert targets["Managed"]["chain"] == "Chain"
+    assert targets["Managed"]["nodes"] == ["Node Slow"]
+    assert "Node Fast" in targets["Mirror"]["nodes"]
+    assert STATS.count("Origin /trace") == traces
+    run_guard_failure(guard, *args, "-g", "Managed", "--node", "Node Fast")
+    assert STATS.count("Origin /trace") == traces
+
+    for group, node, chain, hops in (
+        ("Managed", "", "Chain", ["Node Slow", "Exit Proxy"]),
+        ("Mirror", "", "", ["Node Slow"]),
+        ("Mirror", "Node Fast", "", ["Node Fast"]),
+    ):
+        previous = {hop: STATS.count(hop) for hop in hops}
+        extra = ["--node", node] if node else []
+        sample = json.loads(run_guard(guard, *args, "-g", group, *extra))
+        assert (sample["group"], sample["chain"], sample["node"]) == (group, chain, node or "Node Slow")
+        assert (sample["ip"], sample["country"], sample["colo"], sample["warp"]) == ("9.9.9.9", "US", "LAX", "off")
+        assert all(STATS.count(hop) > previous[hop] for hop in hops), "trace did not traverse the expected proxy hops"
+        assert all(selection(port, secret, g) == current for g, current in initial.items()), "egress changed a selection"
+    assert STATS.count("Origin /trace") == traces + 3
+    assert STATS.count("Origin /download") == downloads
+    rows = {g["name"]: g for g in json.loads(run_guard(guard, "history", "-c", str(config)))["groups"]}
+    assert rows["Mirror"]["egress"]["node"] == "Node Slow", "an alternate candidate replaced the current observation"
+    assert rows["Managed"]["egress"]["chain"] == "Chain"
+
+
 def check_map_actions(guard: Path, config: Path, port: int, secret: str) -> dict:
     def request(op, group="Chain", *, node=None, token=None, failure=False):
         args = [str(guard), "map-action", "-c", str(config), "-g", group, "--op", op]
@@ -1222,6 +1256,20 @@ def exercise(core: Path, guard: Path) -> None:
                             "mi-guard-bench",
                         )
                     }
+
+                    egress_config = scratch / "egress.yaml"
+                    egress_config.write_text(guard_config.read_text().replace(str(history), str(scratch / "egress-history.json")))
+                    check_egress(guard, egress_config, controller_port, secret, initial)
+                    no_listener = scratch / "no-chain-listener.yaml"
+                    no_listener.write_text(core_config.read_text().replace("    proxy: Chain\n", "    proxy: DIRECT\n"))
+                    egress_config.write_text(egress_config.read_text().replace(str(core_config), str(no_listener)))
+                    args = ["egress", "-c", str(egress_config)]
+                    traces = STATS.count("Origin /trace")
+                    groups = json.loads(run_guard(guard, *args, "--list"))["groups"]
+                    chain = next(row for row in groups if row["name"] == "Managed")
+                    assert chain["issue"] == "fixed-listener-required"
+                    assert "listeners" in run_guard_failure(guard, *args, "-g", "Managed")
+                    assert STATS.count("Origin /trace") == traces
 
                     status = run_guard(
                         guard, "status", "-c", str(guard_config), "--probe"

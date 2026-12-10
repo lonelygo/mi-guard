@@ -23,15 +23,17 @@ import (
 type controllerFixture struct {
 	mu sync.Mutex
 
-	proxies         map[string]model.Proxy
-	failing         map[string]bool
-	failChainOnNode string
-	failOnSelection map[string]string
-	writes          []string
-	delayNames      []string
-	proxyReads      []string
-	connectionReads int
-	afterSelect     func(group, node string)
+	proxies            map[string]model.Proxy
+	failing            map[string]bool
+	failChainOnNode    string
+	failOnSelection    map[string]string
+	failSelectResponse map[string]string
+	writes             []string
+	delayNames         []string
+	proxyReads         []string
+	connectionReads    int
+	connections        []any
+	afterSelect        func(group, node string)
 }
 
 func newControllerFixture(t *testing.T) (*controllerFixture, *httptest.Server) {
@@ -46,8 +48,9 @@ func newControllerFixture(t *testing.T) (*controllerFixture, *httptest.Server) {
 			"c":      {Name: "c", Type: "Vless", Provider: "airport"},
 			"chain":  {Name: "chain", Type: "WireGuard", Dialer: "warp"},
 		},
-		failing:         make(map[string]bool),
-		failOnSelection: make(map[string]string),
+		failing:            make(map[string]bool),
+		failOnSelection:    make(map[string]string),
+		failSelectResponse: make(map[string]string),
 	}
 	server := httptest.NewServer(http.HandlerFunc(fixture.serveHTTP))
 	t.Cleanup(server.Close)
@@ -59,7 +62,7 @@ func (f *controllerFixture) serveHTTP(writer http.ResponseWriter, request *http.
 	defer f.mu.Unlock()
 	if request.URL.Path == "/connections" {
 		f.connectionReads++
-		_ = json.NewEncoder(writer).Encode(map[string]any{"connections": []any{}})
+		_ = json.NewEncoder(writer).Encode(map[string]any{"connections": f.connections})
 		return
 	}
 	if request.URL.Path == "/proxies" {
@@ -115,6 +118,10 @@ func (f *controllerFixture) serveHTTP(writer http.ResponseWriter, request *http.
 		f.writes = append(f.writes, name+"="+body.Name)
 		if f.afterSelect != nil {
 			f.afterSelect(name, body.Name)
+		}
+		if f.failSelectResponse[name] == body.Name {
+			http.Error(writer, "selection response lost", http.StatusBadGateway)
+			return
 		}
 		writer.WriteHeader(http.StatusNoContent)
 	default:
@@ -281,7 +288,7 @@ func testRunner(t *testing.T, fixture *controllerFixture, server *httptest.Serve
 		Core:  mihomo.New(server.URL, ""),
 		Store: history.New(filepath.Join(t.TempDir(), "history.json"), 50, 1),
 	}
-	runner.geoCheck = func(ctx context.Context, group config.Group) (probe.GeoResult, error) {
+	runner.geoCheck = func(ctx context.Context, group config.Group, _ []string) (probe.GeoResult, error) {
 		return probe.Geo(ctx, group.GeoProxy, runner.Cfg.Speed.GeoURL, runner.Cfg.Speed.TraceURL, group.ExpectedGeo, runner.Cfg.Speed.Timeout)
 	}
 	return runner
@@ -552,7 +559,7 @@ func TestApplyTriesNextCandidateAndStrictlyRollsBack(t *testing.T) {
 func TestApplyGeoFallbackIsConfigurable(t *testing.T) {
 	fixture, server := newControllerFixture(t)
 	runner := testRunner(t, fixture, server)
-	runner.geoCheck = func(context.Context, config.Group) (probe.GeoResult, error) {
+	runner.geoCheck = func(context.Context, config.Group, []string) (probe.GeoResult, error) {
 		return probe.GeoResult{Domain: ".google.com.hk", IP: "203.0.113.8", Colo: "HKG", Loc: "HK"}, nil
 	}
 	group := config.Group{Name: "warp", Chain: "chain", GeoProxy: "http://127.0.0.1:1", ExpectedGeo: ".google.com"}
@@ -590,7 +597,7 @@ func TestApplyGeoFallbackIsConfigurable(t *testing.T) {
 func TestApplyIgnoresTraceTelemetryFailureAfterGoogleRegionPasses(t *testing.T) {
 	fixture, server := newControllerFixture(t)
 	runner := testRunner(t, fixture, server)
-	runner.geoCheck = func(context.Context, config.Group) (probe.GeoResult, error) {
+	runner.geoCheck = func(context.Context, config.Group, []string) (probe.GeoResult, error) {
 		return probe.GeoResult{Domain: ".google.com", OK: true}, errors.New("trace unavailable")
 	}
 	group := config.Group{Name: "warp", Chain: "chain", GeoProxy: "http://127.0.0.1:1", ExpectedGeo: ".google.com", StrictGeo: true}
@@ -604,7 +611,7 @@ func TestApplyIgnoresTraceTelemetryFailureAfterGoogleRegionPasses(t *testing.T) 
 func TestApplyRollsBackOnGeoRouteProofFailure(t *testing.T) {
 	fixture, server := newControllerFixture(t)
 	runner := testRunner(t, fixture, server)
-	runner.geoCheck = func(context.Context, config.Group) (probe.GeoResult, error) {
+	runner.geoCheck = func(context.Context, config.Group, []string) (probe.GeoResult, error) {
 		return probe.GeoResult{}, probe.ErrRoute
 	}
 	group := config.Group{Name: "warp", Chain: "chain", GeoProxy: "http://127.0.0.1:1", ExpectedGeo: ".google.com"}

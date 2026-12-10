@@ -493,8 +493,30 @@ func (d *daemonRuntime) maybeGeoCheck(ctx context.Context, group config.Group, c
 	if !d.geoDue(group.Name, d.runner.Cfg.Schedule.GeoInterval) {
 		return
 	}
-	result, geoErr := d.runner.checkGeo(ctx, group)
+	identity, identityOK := d.runner.geoObservationRoute(ctx, group, current)
+	var result probe.GeoResult
+	var geoErr error
+	exactProven := false
+	if identityOK {
+		result, geoErr, exactProven = d.runner.checkGeoObservation(ctx, group, identity.expected)
+	} else {
+		result, geoErr = d.runner.checkGeo(ctx, group)
+	}
 	d.markGeoChecked(group.Name)
+	if geoErr == nil && result.IP != "" && identityOK && exactProven {
+		confirmed, confirmedOK := d.runner.geoObservationRoute(ctx, group, current)
+		if !confirmedOK || confirmed.chain != identity.chain || !slices.Equal(confirmed.expected, identity.expected) {
+			d.runner.logWarn("discarded exit observation after route identity changed", "group", group.Name)
+		} else {
+			observation := history.ExitObservation{
+				Group: group.Name, Chain: identity.chain, Node: current, At: time.Now().UTC(),
+				IP: result.IP, Country: result.Loc, Colo: result.Colo, Warp: result.Warp,
+			}
+			if err := d.runner.Store.RecordExit(ctx, observation); err != nil {
+				d.runner.logWarn("record exit observation failed", "group", group.Name, "error", err)
+			}
+		}
+	}
 	if errors.Is(geoErr, probe.ErrRoute) {
 		d.runner.logWarn("geo route proof failed", "group", group.Name, "error", geoErr)
 		return
@@ -516,6 +538,36 @@ func (d *daemonRuntime) maybeGeoCheck(ctx context.Context, group config.Group, c
 	if err := d.recoverHard(ctx, group, current); err != nil {
 		d.runner.logWarn("geo recovery failed", "group", group.Name, "error", err)
 	}
+}
+
+type geoObservationIdentity struct {
+	chain    string
+	expected []string
+}
+
+// geoObservationRoute resolves the exact live path whose already-running Geo
+// request may be persisted. Failure only disables optional exit telemetry; it
+// does not change Geo health or recovery behavior.
+func (r *Runner) geoObservationRoute(ctx context.Context, group config.Group, current string) (geoObservationIdentity, bool) {
+	selected, err := r.Core.Proxy(ctx, group.Name)
+	if err != nil || selected.Type != "Selector" || selected.Now != current {
+		return geoObservationIdentity{}, false
+	}
+	member, err := r.Core.Proxy(ctx, current)
+	if err != nil || !physical(member) || member.Dialer != "" {
+		return geoObservationIdentity{}, false
+	}
+	if group.Mode == config.GroupModeSelector {
+		return geoObservationIdentity{expected: []string{group.Name, current}}, true
+	}
+	if group.Chain == "" {
+		return geoObservationIdentity{}, false
+	}
+	chain, err := r.Core.Proxy(ctx, group.Chain)
+	if err != nil || !physical(chain) || chain.Dialer != group.Name {
+		return geoObservationIdentity{}, false
+	}
+	return geoObservationIdentity{chain: group.Chain, expected: []string{group.Chain}}, true
 }
 
 func (d *daemonRuntime) observe(group, current string) bool {

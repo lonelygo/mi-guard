@@ -191,7 +191,7 @@ func TestApplyBenchTargetReturnsConfirmedPrimaryOnPartialError(t *testing.T) {
 func TestGeoFallbackRestoresOriginalBeforeRecordingKeep(t *testing.T) {
 	f, server := newControllerFixture(t)
 	r := testRunner(t, f, server)
-	r.geoCheck = func(context.Context, config.Group) (probe.GeoResult, error) { return probe.GeoResult{}, nil }
+	r.geoCheck = func(context.Context, config.Group, []string) (probe.GeoResult, error) { return probe.GeoResult{}, nil }
 	g := config.Group{Name: "warp", Chain: "chain", Direct: "direct", GeoProxy: "fixture"}
 	ctx := context.Background()
 	out, err := r.ApplyBenchTarget(ctx, BenchTarget{Group: g, Current: "a", Type: "Selector"}, []model.Sample{{Node: "a", Mbps: 50}, {Node: "b", Mbps: 40}})
@@ -209,7 +209,7 @@ func TestApplyBenchTargetHonorsManagedPolicyAtWrite(t *testing.T) {
 	r := testRunner(t, f, server)
 	g := config.Group{Name: "warp", Chain: "chain", Direct: "direct", Exclude: "^c$", MinMbps: 50, StrictGeo: true, GeoProxy: "fixture", ExpectedGeo: "expected"}
 	r.Cfg.Groups = []config.Group{g}
-	r.geoCheck = func(_ context.Context, checked config.Group) (probe.GeoResult, error) {
+	r.geoCheck = func(_ context.Context, checked config.Group, _ []string) (probe.GeoResult, error) {
 		if checked != g {
 			t.Fatalf("geo checked with %+v, want %+v", checked, g)
 		}

@@ -18,6 +18,7 @@ type GeoResult struct {
 	IP     string
 	Colo   string
 	Loc    string
+	Warp   string
 	OK     bool
 }
 
@@ -62,6 +63,8 @@ func geo(ctx context.Context, proxyURL, geoURL, traceURL, expected string, timeo
 			result.Colo = value
 		case "loc":
 			result.Loc = value
+		case "warp":
+			result.Warp = value
 		}
 	}
 	return result, nil

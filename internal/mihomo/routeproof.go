@@ -45,23 +45,30 @@ type routeConnection struct {
 // port binds the proof to this TCP tunnel; the listener port prevents a stale
 // config from proving a different local inbound.
 func (c *Client) VerifyRoute(ctx context.Context, conn net.Conn, expected ...string) error {
+	_, err := c.VerifiedRoute(ctx, conn, expected...)
+	return err
+}
+
+// VerifiedRoute also returns the chain names reported by the same tracker
+// that passed verification.
+func (c *Client) VerifiedRoute(ctx context.Context, conn net.Conn, expected ...string) ([]string, error) {
 	if conn == nil {
-		return errors.New("route proof has no connection")
+		return nil, errors.New("route proof has no connection")
 	}
 	local, ok := conn.LocalAddr().(*net.TCPAddr)
 	if !ok || local.Port < 1 {
-		return fmt.Errorf("route proof needs a TCP local address, got %T", conn.LocalAddr())
+		return nil, fmt.Errorf("route proof needs a TCP local address, got %T", conn.LocalAddr())
 	}
 	remote, ok := conn.RemoteAddr().(*net.TCPAddr)
 	if !ok || remote.Port < 1 {
-		return fmt.Errorf("route proof needs a TCP remote address, got %T", conn.RemoteAddr())
+		return nil, fmt.Errorf("route proof needs a TCP remote address, got %T", conn.RemoteAddr())
 	}
 	if len(expected) == 0 {
-		return errors.New("route proof has no expected chain")
+		return nil, errors.New("route proof has no expected chain")
 	}
 	for _, name := range expected {
 		if name == "" {
-			return errors.New("route proof contains an empty expected chain")
+			return nil, errors.New("route proof contains an empty expected chain")
 		}
 	}
 
@@ -79,7 +86,7 @@ func (c *Client) VerifyRoute(ctx context.Context, conn net.Conn, expected ...str
 			Connections []routeConnection `json:"connections"`
 		}
 		if err := c.json(ctx, http.MethodGet, "/connections", nil, &response); err != nil {
-			return fmt.Errorf("read live connections for route proof: %w", err)
+			return nil, fmt.Errorf("read live connections for route proof: %w", err)
 		}
 		for _, candidate := range response.Connections {
 			if int(candidate.Metadata.SourcePort) != local.Port {
@@ -94,14 +101,14 @@ func (c *Client) VerifyRoute(ctx context.Context, conn net.Conn, expected ...str
 					for i, chain := range candidate.Chains {
 						quoted[i] = model.QuoteName(chain)
 					}
-					return fmt.Errorf("live tunnel %d used chains [%s], missing %s", local.Port, strings.Join(quoted, ", "), model.QuoteName(name))
+					return nil, fmt.Errorf("live tunnel %d used chains [%s], missing %s", local.Port, strings.Join(quoted, ", "), model.QuoteName(name))
 				}
 			}
-			return nil
+			return candidate.Chains, nil
 		}
 		select {
 		case <-ctx.Done():
-			return fmt.Errorf("live tunnel from port %d to inbound %d could not be verified: %w", local.Port, remote.Port, ctx.Err())
+			return nil, fmt.Errorf("live tunnel from port %d to inbound %d could not be verified: %w", local.Port, remote.Port, ctx.Err())
 		case <-ticker.C:
 		}
 	}

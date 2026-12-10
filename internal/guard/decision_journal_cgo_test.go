@@ -55,7 +55,7 @@ func TestHardRecoveryDecisionRecordsHistoricalSampleTimeAndLiveValidationOrder(t
 func TestDecisionKeepsPreliminaryFilterSeparateFromSameNodeOnlineFallback(t *testing.T) {
 	f, server := newControllerFixture(t)
 	r := testRunner(t, f, server)
-	r.geoCheck = func(context.Context, config.Group) (probe.GeoResult, error) {
+	r.geoCheck = func(context.Context, config.Group, []string) (probe.GeoResult, error) {
 		return probe.GeoResult{Domain: ".google.com.hk"}, nil
 	}
 	bad := model.Sample{Node: "b", Kind: "sweep", Error: "download failed", Failures: 1, Attempts: 1}
@@ -94,7 +94,7 @@ func TestDecisionDistinguishesRegionProbeFailureFromUnexpectedRegion(t *testing.
 		t.Run(tc.name, func(t *testing.T) {
 			f, server := newControllerFixture(t)
 			r := testRunner(t, f, server)
-			r.geoCheck = func(context.Context, config.Group) (probe.GeoResult, error) { return tc.result, tc.err }
+			r.geoCheck = func(context.Context, config.Group, []string) (probe.GeoResult, error) { return tc.result, tc.err }
 			sample := model.Sample{Node: "b", Kind: "sweep", Mbps: 20}
 			_, applyErr := r.applySelections(context.Background(), BenchTarget{
 				Group:   config.Group{Name: "warp", Chain: "chain", GeoProxy: "fixture", StrictGeo: true},
@@ -134,7 +134,7 @@ func TestPermissiveRegionFallbackRecordsTheActualAlternateReason(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f, server := newControllerFixture(t)
 			r := testRunner(t, f, server)
-			r.geoCheck = func(context.Context, config.Group) (probe.GeoResult, error) { return tc.result, tc.err }
+			r.geoCheck = func(context.Context, config.Group, []string) (probe.GeoResult, error) { return tc.result, tc.err }
 			var eventID string
 			r.NotifyEvent = func(_, _, _, id string) { eventID = id }
 			sample := model.Sample{Node: "b", Kind: "sweep", Mbps: 20}
