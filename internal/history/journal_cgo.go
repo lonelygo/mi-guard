@@ -40,6 +40,39 @@ const exitObservationSchema = "CREATE TABLE IF NOT EXISTS exit_observations (" +
 	"PRIMARY KEY(group_name, chain, node));" +
 	"CREATE INDEX IF NOT EXISTS exit_observations_at ON exit_observations(at_ns DESC);"
 
+// Keep supplemental observations out of the original exit table. These
+// triggers track IP continuity for both current and legacy daemon writes.
+const googleRegionObservationSchema = `CREATE TABLE IF NOT EXISTS google_region_observations (
+	group_name TEXT NOT NULL, chain TEXT NOT NULL, node TEXT NOT NULL, ip TEXT NOT NULL,
+	at_ns INTEGER NOT NULL, country TEXT NOT NULL, status TEXT NOT NULL, reason TEXT NOT NULL,
+	PRIMARY KEY(group_name, chain, node)
+);
+CREATE TABLE IF NOT EXISTS exit_address_since (
+	group_name TEXT NOT NULL, chain TEXT NOT NULL, node TEXT NOT NULL, since_ns INTEGER NOT NULL,
+	PRIMARY KEY(group_name, chain, node)
+);
+CREATE TRIGGER IF NOT EXISTS track_exit_address_on_insert
+AFTER INSERT ON exit_observations
+BEGIN
+	INSERT INTO exit_address_since(group_name, chain, node, since_ns)
+	VALUES(new.group_name, new.chain, new.node, new.at_ns);
+END;
+CREATE TRIGGER IF NOT EXISTS track_exit_address_on_update
+AFTER UPDATE ON exit_observations
+BEGIN
+	INSERT INTO exit_address_since(group_name, chain, node, since_ns)
+	VALUES(new.group_name, new.chain, new.node, CASE WHEN old.ip = new.ip THEN old.at_ns ELSE new.at_ns END)
+	ON CONFLICT(group_name, chain, node) DO UPDATE SET since_ns=excluded.since_ns WHERE old.ip <> new.ip;
+	DELETE FROM google_region_observations
+	WHERE old.ip <> new.ip AND group_name=old.group_name AND chain=old.chain AND node=old.node;
+END;
+CREATE TRIGGER IF NOT EXISTS remove_exit_address_on_delete
+AFTER DELETE ON exit_observations
+BEGIN
+	DELETE FROM exit_address_since WHERE group_name=old.group_name AND chain=old.chain AND node=old.node;
+	DELETE FROM google_region_observations WHERE group_name=old.group_name AND chain=old.chain AND node=old.node;
+END;`
+
 const analyticsSchema = "CREATE TABLE IF NOT EXISTS decisions (id TEXT PRIMARY KEY NOT NULL, at_ns INTEGER NOT NULL, document BLOB NOT NULL);" +
 	"CREATE INDEX IF NOT EXISTS decisions_at ON decisions(at_ns DESC);" +
 	"CREATE TABLE IF NOT EXISTS route_ingest (source_id TEXT PRIMARY KEY NOT NULL, at_ns INTEGER NOT NULL, digest BLOB NOT NULL);" +
@@ -70,7 +103,7 @@ func (s *Store) RecordExit(ctx context.Context, observation ExitObservation) err
 	return withAnalyticsTransaction(ctx, db, func() error {
 		// This additive table deliberately keeps user_version at 1. An older
 		// daemon can continue using decisions and route buckets in the same DB.
-		if err := execSQL(db, exitObservationSchema); err != nil {
+		if err := execSQL(db, exitObservationSchema+googleRegionObservationSchema); err != nil {
 			return err
 		}
 		query := "INSERT INTO exit_observations(group_name, chain, node, at_ns, ip, country, colo, warp) " +
@@ -85,11 +118,60 @@ func (s *Store) RecordExit(ctx context.Context, observation ExitObservation) err
 			observation.At.UnixNano(), observation.IP, observation.Country, observation.Colo, observation.Warp); err != nil {
 			return err
 		}
-		_, err := execChanged(db, "DELETE FROM exit_observations WHERE rowid IN ("+
+		if _, err := execChanged(db, "DELETE FROM exit_observations WHERE rowid IN ("+
 			"SELECT rowid FROM exit_observations ORDER BY at_ns DESC, group_name DESC, chain DESC, node DESC "+
-			"LIMIT -1 OFFSET ?)", int64(exitObservationRetention))
-		return err
+			"LIMIT -1 OFFSET ?)", int64(exitObservationRetention)); err != nil {
+			return err
+		}
+		if observation.Google != nil {
+			return recordGoogleRegionObservation(db, observation)
+		}
+		return nil
 	})
+}
+
+func recordGoogleRegionObservation(db *C.sqlite3, observation ExitObservation) error {
+	// A newer same-IP Cloudflare trace can commit while the Google request is
+	// running. Accept the paired trace from the same continuous address. Before
+	// tracking a legacy row, its latest trace is the earliest evidence available.
+	google := observation.Google
+	matches, err := queryInteger(db, `SELECT COUNT(*) FROM exit_observations AS e
+		LEFT JOIN exit_address_since AS a ON e.group_name=a.group_name AND e.chain=a.chain AND e.node=a.node
+		WHERE e.group_name=? AND e.chain=? AND e.node=? AND e.ip=?
+		AND COALESCE(a.since_ns, e.at_ns) <= ?`,
+		observation.Group, observation.Chain, observation.Node, observation.IP,
+		min(observation.At.UnixNano(), google.At.UnixNano()))
+	if err != nil {
+		return err
+	}
+	if matches != 1 {
+		return ErrGoogleRegionSuperseded
+	}
+	changed, err := execChanged(db, `INSERT INTO google_region_observations(group_name, chain, node, ip, at_ns, country, status, reason)
+		VALUES(?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(group_name, chain, node) DO UPDATE SET
+			at_ns=excluded.at_ns, country=excluded.country, status=excluded.status, reason=excluded.reason
+		WHERE excluded.at_ns > google_region_observations.at_ns OR
+			(excluded.at_ns = google_region_observations.at_ns AND
+			(excluded.country, excluded.reason) > (google_region_observations.country, google_region_observations.reason))`,
+		observation.Group, observation.Chain, observation.Node, observation.IP,
+		google.At.UnixNano(), google.Country, google.Status, google.Reason)
+	if err != nil || changed {
+		return err
+	}
+	// An idempotent retry or a more recent equivalent reading is already
+	// visible. Report a conflict if the caller's result would not be readable.
+	equivalent, err := queryInteger(db, `SELECT COUNT(*) FROM google_region_observations
+		WHERE group_name=? AND chain=? AND node=? AND ip=? AND at_ns>=? AND country=? AND status=? AND reason=?`,
+		observation.Group, observation.Chain, observation.Node, observation.IP,
+		google.At.UnixNano(), google.Country, google.Status, google.Reason)
+	if err != nil {
+		return err
+	}
+	if equivalent != 1 {
+		return ErrGoogleRegionSuperseded
+	}
+	return nil
 }
 
 func (s *Store) LatestExits(ctx context.Context) ([]ExitObservation, error) {
@@ -105,8 +187,19 @@ func (s *Store) LatestExits(ctx context.Context) ([]ExitObservation, error) {
 	if err != nil || !hasTable {
 		return nil, err
 	}
-	stmt, err := prepare(db, "SELECT group_name, chain, node, at_ns, ip, country, colo, warp "+
-		"FROM exit_observations ORDER BY group_name, chain, node")
+	hasGoogleTable, err := analyticsTableExists(db, "google_region_observations")
+	if err != nil {
+		return nil, err
+	}
+	query := "SELECT e.group_name, e.chain, e.node, e.at_ns, e.ip, e.country, e.colo, e.warp"
+	if hasGoogleTable {
+		query += `, g.at_ns, g.country, g.status, g.reason FROM exit_observations AS e
+			LEFT JOIN google_region_observations AS g
+			ON e.group_name=g.group_name AND e.chain=g.chain AND e.node=g.node AND e.ip=g.ip`
+	} else {
+		query += " FROM exit_observations AS e"
+	}
+	stmt, err := prepare(db, query+" ORDER BY e.group_name, e.chain, e.node")
 	if err != nil {
 		return nil, err
 	}
@@ -120,11 +213,18 @@ func (s *Store) LatestExits(ctx context.Context) ([]ExitObservation, error) {
 		case C.SQLITE_DONE:
 			return result, nil
 		case C.SQLITE_ROW:
-			observation, err := normalizeExitObservation(ExitObservation{
+			observation := ExitObservation{
 				Group: columnString(stmt, 0), Chain: columnString(stmt, 1), Node: columnString(stmt, 2),
 				At: time.Unix(0, int64(C.sqlite3_column_int64(stmt, 3))).UTC(), IP: columnString(stmt, 4),
 				Country: columnString(stmt, 5), Colo: columnString(stmt, 6), Warp: columnString(stmt, 7),
-			})
+			}
+			if hasGoogleTable && C.sqlite3_column_type(stmt, 8) != C.SQLITE_NULL {
+				observation.Google = &GoogleRegionObservation{
+					At:      time.Unix(0, int64(C.sqlite3_column_int64(stmt, 8))).UTC(),
+					Country: columnString(stmt, 9), Status: columnString(stmt, 10), Reason: columnString(stmt, 11),
+				}
+			}
+			observation, err := normalizeExitObservation(observation)
 			if err != nil {
 				return nil, fmt.Errorf("decode exit observation: %w", err)
 			}
@@ -582,12 +682,15 @@ func decodeDecision(document []byte) (Decision, error) {
 	return decision, nil
 }
 
-func queryInteger(db *C.sqlite3, query string) (int, error) {
+func queryInteger(db *C.sqlite3, query string, args ...any) (int, error) {
 	stmt, err := prepare(db, query)
 	if err != nil {
 		return 0, err
 	}
 	defer C.sqlite3_finalize(stmt)
+	if err := bind(stmt, args...); err != nil {
+		return 0, err
+	}
 	if code := C.sqlite3_step(stmt); code != C.SQLITE_ROW {
 		return 0, sqliteError(db, "read analytics metadata", code)
 	}

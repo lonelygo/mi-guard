@@ -146,6 +146,18 @@ private struct DashboardWindowTests {
         let chained = ExitProbeRequest(source: source, group: "WARP-US", chain: "US-WARP", node: nil)
         precondition(ExitProbeCommand.observationArguments(request: chained) ==
                      ["egress", "-c", "/private/tmp/guard config.yaml", "-g", "WARP-US"])
+        let currentChain = ExitProbeRequest(source: source, group: "WARP-US", chain: "US-WARP", node: nil,
+                                            includeGoogleCountry: true)
+        let currentDirect = ExitProbeRequest(source: source, group: "美国节点", chain: "", node: nil,
+                                             includeGoogleCountry: true)
+        precondition(ExitProbeCommand.observationArguments(request: currentChain) ==
+                     ["egress", "-c", "/private/tmp/guard config.yaml", "-g", "WARP-US", "--google-country"])
+        precondition(ExitProbeCommand.observationArguments(request: currentDirect) ==
+                     ["egress", "-c", "/private/tmp/guard config.yaml", "-g", "美国节点", "--google-country"])
+        var pinned = direct
+        pinned.includeGoogleCountry = true
+        precondition(ExitProbeCommand.observationArguments(request: pinned) ==
+                     ExitProbeCommand.observationArguments(request: direct))
         let inventoryWire = #"{"groups":[{"name":"WARP-SG","chain":"SG-WARP","node":"SG3","nodes":[],"issue":"fixed-listener-required"},{"name":"美国节点","chain":"","node":"US1","nodes":["US1"]}]}"#
         let decodedInventory = try DashboardSnapshot.decoder.decode(ExitProbeInventory.self, from: Data(inventoryWire.utf8))
         precondition(decodedInventory.groups[0].issue == "fixed-listener-required")
@@ -206,6 +218,35 @@ private struct DashboardWindowTests {
         precondition(ExitObservationPresentation.compact(active: fresh, stored: stored, for: switched)?.ip == "203.0.113.35")
         precondition(ExitObservationPresentation.detail(active: fresh, stored: stored, for: switched)?.ip == "203.0.113.3")
         precondition(ExitObservationPresentation.compact(active: fresh, stored: nil, for: switched) == nil)
+
+        var checked = stored
+        checked.google = GoogleRegionObservation(at: stored.at, country: "CN", status: "observed")
+        precondition(ExitObservationPresentation.googleCountryLabel(stored) == "尚未查询")
+        precondition(ExitObservationPresentation.googleCountryLabel(checked) == "CN")
+        precondition(ExitObservationPresentation.countriesDisagree(checked))
+        precondition(!ExitObservationPresentation.countriesDisagree(stored))
+        precondition(ExitObservationPresentation.detail(active: newerManual, stored: checked, for: switched)?.google == nil)
+        let newNodeSameIP = ExitObservation(at: fresh.at, group: checked.group, chain: checked.chain,
+                                            node: fresh.node, ip: checked.ip, country: "US", colo: "LAX", warp: "on")
+        precondition(ExitObservationPresentation.detail(active: newNodeSameIP, stored: checked, for: switched)?.google == nil)
+
+        var unknownCountry = checked
+        unknownCountry.google = GoogleRegionObservation(at: newerManual.at, country: nil, status: "unknown")
+        precondition(ExitObservationPresentation.googleCountryLabel(unknownCountry) == "无法确认")
+        precondition(!ExitObservationPresentation.countriesDisagree(unknownCountry))
+        unknownCountry.google?.reason = "rate_limited"
+        precondition(ExitObservationPresentation.googleCountryLabel(unknownCountry) == "无法确认 · Google 限流")
+        let refreshedTrace = ExitObservation(at: newerManual.at, group: checked.group, chain: checked.chain,
+                                             node: checked.node, ip: checked.ip, country: "US", colo: "LAX", warp: "on")
+        let latestTrace = ExitObservationPresentation.detail(active: checked, stored: refreshedTrace, for: switched)
+        precondition(latestTrace == refreshedTrace && latestTrace?.google == nil)
+        precondition(ExitObservationPresentation.detail(active: checked, stored: stored, for: switched) == stored)
+
+        controller.observe(currentChain)
+        loader.completeObservation(.success(checked))
+        try await Task.sleep(nanoseconds: 20_000_000)
+        precondition(controller.observation(for: currentChain)?.google == checked.google)
+        precondition(controller.observation(for: chained)?.google == nil)
 
         controller.observe(direct)
         loader.completeObservation(.success(ExitObservation(
@@ -507,7 +548,7 @@ private struct DashboardWindowTests {
         try await capture(dashboard.window, at: previewDirectory.appendingPathComponent("selections-expanded.png"))
         let requestedExit = ExitProbeRequest(
             source: ExitProbeSource(readerURL: controller.readerURL, configURL: controller.configURL),
-            group: "美西优选", chain: "美西出口", node: nil
+            group: "美西优选", chain: "美西出口", node: nil, includeGoogleCountry: true
         )
         controller.exitInspector.observe(requestedExit, completion: controller.refresh)
         let launchedExit = try require(egressLoader.observationRequests.last, "missing current-exit request")
@@ -515,13 +556,16 @@ private struct DashboardWindowTests {
         precondition(requestedExit.group == "美西优选" && requestedExit.chain == "美西出口" && requestedExit.node == nil)
         egressLoader.completeObservation(.success(ExitObservation(
             at: Date(), group: "美西优选", chain: "美西出口", node: "洛杉矶 · LA 02",
-            ip: "2001:db8:85a3::8a2e:370:7334", country: "US", colo: "LAX", warp: "on"
+            ip: "2001:db8:85a3::8a2e:370:7334", country: "US", colo: "LAX", warp: "on",
+            google: GoogleRegionObservation(at: Date(), country: "CN", status: "observed")
         )))
         try await settle(dashboard.window)
         precondition(controller.exitInspector.observation(for: requestedExit)?.ip == "2001:db8:85a3::8a2e:370:7334")
         try await capture(dashboard.window, at: previewDirectory.appendingPathComponent("selections-egress.png"))
 
-        try pointerClick(CGPoint(x: 620, y: 155), in: dashboard.window)
+        try pointerClick(CGPoint(x: 620, y: 535), in: dashboard.window)
+        try await settle(dashboard.window)
+        try pointerClick(CGPoint(x: 620, y: 364), in: dashboard.window)
         try await Task.sleep(nanoseconds: 30_000_000)
         precondition(egressLoader.inventorySources.last == requestedExit.source)
         egressLoader.completeInventory(.success(ExitProbeInventory(groups: [

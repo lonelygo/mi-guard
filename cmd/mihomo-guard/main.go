@@ -186,6 +186,7 @@ func run(ctx context.Context, args []string) error {
 		fs.StringVar(&decisionID, "decision", "", "include a specific recorded decision by ID")
 	case "egress":
 		fs.BoolVar(&exits.list, "list", false, "list live groups and observable nodes without contacting the trace endpoint")
+		fs.BoolVar(&exits.googleCountry, "google-country", false, "also observe the anonymous Google Terms country on the currently selected exit")
 		fs.StringVar(&exits.group, "g", "", "exact group name from --list")
 		fs.StringVar(&exits.group, "group", "", "exact group name from --list")
 		fs.StringVar(&exits.node, "node", "", "observe this direct group member (defaults to the current selection)")

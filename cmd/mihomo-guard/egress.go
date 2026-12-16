@@ -14,8 +14,8 @@ import (
 )
 
 type egressOptions struct {
-	list        bool
-	group, node string
+	list, googleCountry bool
+	group, node         string
 }
 
 type dashboardExitGroup struct {
@@ -27,8 +27,11 @@ type dashboardExitGroup struct {
 }
 
 func writeEgress(ctx context.Context, out io.Writer, path string, options egressOptions) error {
-	if options.list && (options.group != "" || options.node != "") {
+	if options.list && (options.group != "" || options.node != "" || options.googleCountry) {
 		return errors.New("--list 只列出线路，请单独使用")
+	}
+	if options.googleCountry && options.node != "" {
+		return errors.New("--google-country 用于当前出口，请仅用 -g 指定策略组")
 	}
 	if !options.list && options.group == "" {
 		return errors.New("请通过 -g 指定 --list 中的策略组")
@@ -76,7 +79,12 @@ func writeEgress(ctx context.Context, out io.Writer, path string, options egress
 	if err != nil {
 		return err
 	}
-	observation, err := r.ObserveExit(ctx, group, node)
+	var observation history.ExitObservation
+	if options.googleCountry {
+		observation, err = r.ObserveCurrentExitRegions(ctx, group)
+	} else {
+		observation, err = r.ObserveExit(ctx, group, node)
+	}
 	if err != nil {
 		return exitDiagnostic(errors.Join(err, ctx.Err()))
 	}
@@ -89,6 +97,8 @@ func exitDiagnostic(err error) error {
 	switch {
 	case errors.Is(err, guard.ErrExitRestore):
 		return errors.New("专用测速组的选项已变化或恢复失败，请在内核中检查测速组")
+	case errors.Is(err, history.ErrGoogleRegionSuperseded):
+		return errors.New("查询结果已被较新的观测取代，请重新查询当前出口")
 	case errors.Is(err, guard.ErrExitPersistence):
 		return errors.New("已读到出口，但写入观测记录失败，请检查历史目录的可写权限")
 	case errors.Is(err, guard.ErrExitChanged):

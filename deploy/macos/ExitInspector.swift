@@ -17,6 +17,7 @@ struct ExitProbeRequest: Hashable, Sendable {
     let group: String
     let chain: String
     let node: String?
+    var includeGoogleCountry = false
 }
 
 enum ExitProbeCommand {
@@ -26,7 +27,11 @@ enum ExitProbeCommand {
 
     static func observationArguments(request: ExitProbeRequest) -> [String] {
         var result = arguments(source: request.source) + ["-g", request.group]
-        if let node = request.node, !node.isEmpty { result += ["--node", node] }
+        if let node = request.node, !node.isEmpty {
+            result += ["--node", node]
+        } else if request.includeGoogleCountry {
+            result.append("--google-country")
+        }
         return result
     }
 

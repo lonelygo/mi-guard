@@ -722,6 +722,18 @@ def check_egress(
     assert rows["Mirror"]["egress"]["node"] == "Node Slow", "an alternate candidate replaced the current observation"
     assert rows["Managed"]["egress"]["chain"] == "Chain"
 
+    # Exercise the combined query through real Mihomo trackers. A tiny budget
+    # keeps the smoke test offline and must leave the independent trace readable.
+    limited = config.with_name("egress-tiny-budget.yaml")
+    settings, replacements = re.subn(r"(?m)^  monthly_bytes: \d+$", "  monthly_bytes: 128", config.read_text())
+    assert replacements == 1
+    limited.write_text(settings)
+    for group in ("Mirror", "Managed"):
+        result = json.loads(run_guard(guard, "egress", "-c", str(limited), "-g", group, "--google-country"))
+        assert (result["ip"], result["country"], result["node"]) == ("9.9.9.9", "US", "Node Slow")
+        assert (result["google"]["status"], result["google"]["reason"]) == ("unknown", "budget")
+        assert all(selection(port, secret, g) == current for g, current in initial.items())
+
 
 def check_map_actions(guard: Path, config: Path, port: int, secret: str) -> dict:
     def request(op, group="Chain", *, node=None, token=None, failure=False):

@@ -23,7 +23,8 @@ private enum DashboardDataTests {
             {"name":"archived","chain":"","configured":false,"node":"leaf","since":"2026-03-15T00:01:00Z",
              "lastSeen":"2026-03-15T00:01:03.75Z","guardSelected":true,"longestNode":"old","longestSeconds":8.5,
              "egress":{"at":"2026-03-15T00:01:03.5Z","group":"archived","node":"leaf","ip":"203.0.113.8",
-                       "country":"US","colo":"LAX","warp":"off"},
+                       "country":"US","colo":"LAX","warp":"off",
+                       "google":{"at":"2026-03-15T00:01:02.25Z","status":"observed","country":"CN"}},
              "longestEgress":{"at":"2026-03-14T00:00:00Z","group":"archived","chain":"","node":"old",
                               "ip":"2001:db8::8","country":"US"}}
           ],
@@ -61,7 +62,19 @@ private enum DashboardDataTests {
         precondition(archived.longestNode == "old" && archived.longestSeconds == 8.5)
         precondition(archived.egress?.ip == "203.0.113.8" && archived.egress?.node == "leaf")
         precondition(archived.egress?.country == "US" && archived.egress?.colo == "LAX" && archived.egress?.warp == "off")
+        precondition(archived.egress?.google?.observedCountry == "CN")
+        precondition(archived.egress?.google?.at.timeIntervalSince(archived.egress!.at) == -1.25)
         precondition(archived.longestEgress?.ip == "2001:db8::8" && archived.longestEgress?.chainName.isEmpty == true)
+        precondition(archived.longestEgress?.google == nil)
+        let unknown = try DashboardSnapshot.decoder.decode(GoogleRegionObservation.self, from: Data(
+            #"{"at":"2026-03-15T00:01:05Z","status":"unknown"}"#.utf8
+        ))
+        precondition(unknown.status == "unknown" && unknown.observedCountry == nil)
+        precondition(unknown.reason == nil)
+        let limited = try DashboardSnapshot.decoder.decode(GoogleRegionObservation.self, from: Data(
+            #"{"at":"2026-03-15T00:01:05Z","status":"unknown","reason":"rate_limited"}"#.utf8
+        ))
+        precondition(limited.observedCountry == nil && limited.reason == "rate_limited")
         let decision = snapshot.decisionHistory[0]
         precondition(decision.id == "decision-1" && decision.evidence[0].selected == true && decision.evidence[0].streams == 4)
         precondition(decision.latencyMeanMS == 120.5 && decision.latencySamples == 8 && decision.latencyFactor == 1.5)

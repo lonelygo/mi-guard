@@ -708,7 +708,8 @@ private struct SelectionGroupsCard: View {
 
 enum ExitObservationPresentation {
     static func active(_ observation: ExitObservation?, for group: LedgerGroup) -> ExitObservation? {
-        guard let observation else { return nil }
+        guard let observation, observation.group == group.name,
+              observation.chainName == group.chain else { return nil }
         // A just-completed probe may be newer than the dashboard snapshot, so
         // show its actual node promptly. Once history catches up, do not keep
         // showing that IP if the selected node has since changed.
@@ -733,10 +734,34 @@ enum ExitObservationPresentation {
         chain.isEmpty ? "实测节点" : "观测时前置"
     }
 
+    static func googleCountryLabel(_ observation: ExitObservation) -> String {
+        guard let google = observation.google else { return "尚未查询" }
+        if let country = google.observedCountry { return country }
+        let detail: String
+        switch google.reason {
+        case "timeout": detail = "请求超时"
+        case "route": detail = "无法核实探测路径"
+        case "rate_limited": detail = "Google 限流"
+        case "http": detail = "网页请求失败"
+        case "format": detail = "无法读取条款地区"
+        case "network": detail = "网络请求失败"
+        case "budget": detail = "测速额度不足"
+        default: return "无法确认"
+        }
+        return "无法确认 · " + detail
+    }
+
+    static func countriesDisagree(_ observation: ExitObservation) -> Bool {
+        guard let cloudflare = observation.country, !cloudflare.isEmpty,
+              let google = observation.google?.observedCountry else { return false }
+        return cloudflare != google
+    }
+
     private static func newest(_ first: ExitObservation?, _ second: ExitObservation?) -> ExitObservation? {
         guard let first else { return second }
         guard let second else { return first }
-        return first.at >= second.at ? first : second
+        // The stored record can reflect IP changes between refreshes that the view never saw.
+        return first.at > second.at ? first : second
     }
 }
 
@@ -750,7 +775,7 @@ private struct SelectionGroupRow: View {
     @ViewState private var expanded = false
 
     private var request: ExitProbeRequest {
-        ExitProbeRequest(source: source, group: group.name, chain: group.chain, node: nil)
+        ExitProbeRequest(source: source, group: group.name, chain: group.chain, node: nil, includeGoogleCountry: true)
     }
 
     private var activeObservation: ExitObservation? { inspector.observation(for: request) }
@@ -880,11 +905,21 @@ private struct ExitObservationDetail: View {
             }
             Text(verbatim: ExitObservationPresentation.nodeLabel(chain: chain) + "  " + observation.node)
             HStack(spacing: 12) {
-                if let country = observation.country, !country.isEmpty { Text(verbatim: "探测地区 " + country) }
-                if let colo = observation.colo, !colo.isEmpty { Text(verbatim: "Cloudflare 接入 " + colo) }
+                if let country = observation.country, !country.isEmpty { Text(verbatim: "Trace 地区 " + country) }
+                if let colo = observation.colo, !colo.isEmpty { Text(verbatim: "接入机房 " + colo) }
                 if let warp = observation.warp, !warp.isEmpty { Text(verbatim: "WARP " + warp) }
             }
-            Text(verbatim: "观测于 " + DashboardFormat.precise.string(from: observation.at))
+            Text(verbatim: "Trace 观测于 " + DashboardFormat.precise.string(from: observation.at))
+                .help("公网 IP 与接入机房来自所配置的 Trace 服务，默认为 Cloudflare。")
+            HStack(spacing: 8) {
+                Text(verbatim: "Google 条款地区 " + ExitObservationPresentation.googleCountryLabel(observation))
+                if ExitObservationPresentation.countriesDisagree(observation) {
+                    Text("与 Trace 不一致").foregroundColor(Color(nsColor: .systemOrange))
+                }
+            }
+            if let google = observation.google {
+                Text(verbatim: "Google 观测于 " + DashboardFormat.precise.string(from: google.at))
+            }
         }
         .font(.caption).flightSecondaryText().padding(.vertical, 3)
         .accessibilityElement(children: .combine)
@@ -921,11 +956,14 @@ private struct ExitInspectorCard: View {
     private var groups: [ExitProbeGroup] { controller.inventory?.groups ?? [] }
     private var group: ExitProbeGroup? { groups.first { $0.name == selectedGroup } ?? groups.first }
     private var queryNode: String? {
-        guard let group, group.chain.isEmpty else { return nil }
-        return selectedNode.isEmpty ? (group.node.isEmpty ? group.nodes.first : group.node) : selectedNode
+        guard let group, group.chain.isEmpty, !selectedNode.isEmpty else { return nil }
+        return selectedNode
     }
     private var request: ExitProbeRequest? {
-        group.map { ExitProbeRequest(source: source, group: $0.name, chain: $0.chain, node: queryNode) }
+        group.map {
+            ExitProbeRequest(source: source, group: $0.name, chain: $0.chain, node: queryNode,
+                             includeGoogleCountry: queryNode == nil)
+        }
     }
     private var issueMessage: String? {
         group.flatMap { ExitProbeIssuePresentation.message(issue: $0.issue, chain: $0.chain) }
@@ -940,7 +978,7 @@ private struct ExitInspectorCard: View {
             }
             .accessibilityIdentifier("egress-inspector")
             if expanded {
-                Text("查询指定策略组或节点的实际公网出口。检查使用专用探测路径，不会改变生产线路。")
+                Text("查询公网出口。查询当前出口时一并读取 Google 条款地区。")
                     .font(.callout).flightSecondaryText().fixedSize(horizontal: false, vertical: true)
                 if controller.inventoryLoading {
                     HStack(spacing: 8) { ProgressView().controlSize(.small); Text("正在读取可查询线路…") }
@@ -961,6 +999,7 @@ private struct ExitInspectorCard: View {
                             VStack(alignment: .leading, spacing: 4) {
                                 Text("节点").font(.caption).flightSecondaryText()
                                 Picker("节点", selection: Binding(get: { queryNode ?? "" }, set: { selectedNode = $0 })) {
+                                    Text(verbatim: group.node.isEmpty ? "当前节点" : "当前节点 · " + group.node).tag("")
                                     ForEach(group.nodes, id: \.self) { Text(verbatim: $0).tag($0) }
                                 }.labelsHidden().frame(minWidth: 260)
                             }
@@ -973,7 +1012,7 @@ private struct ExitInspectorCard: View {
                         }
                         Button {
                             if let request { controller.observe(request, completion: refresh) }
-                        } label: { Label("查询出口", systemImage: "arrow.clockwise") }
+                        } label: { Label(queryNode == nil ? "查询当前出口" : "查询节点出口", systemImage: "arrow.clockwise") }
                         .accessibilityIdentifier("egress-inspector-query")
                         .disabled(request == nil || !ExitProbeIssuePresentation.canProbe(issue: group.issue)
                                   || controller.loadingRequest != nil)
@@ -1004,7 +1043,6 @@ private struct ExitInspectorCard: View {
 
     private func chooseGroup(_ name: String) {
         selectedGroup = name
-        guard let choice = groups.first(where: { $0.name == name }) else { selectedNode = ""; return }
-        selectedNode = choice.chain.isEmpty ? (choice.nodes.contains(choice.node) ? choice.node : choice.nodes.first ?? "") : ""
+        selectedNode = ""
     }
 }

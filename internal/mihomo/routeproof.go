@@ -52,6 +52,17 @@ func (c *Client) VerifyRoute(ctx context.Context, conn net.Conn, expected ...str
 // VerifiedRoute also returns the chain names reported by the same tracker
 // that passed verification.
 func (c *Client) VerifiedRoute(ctx context.Context, conn net.Conn, expected ...string) ([]string, error) {
+	return c.tunnelRoute(ctx, conn, false, expected)
+}
+
+// VerifyExactRoute requires an unambiguous tracker with the two socket ports
+// and exactly the named hops before a source-specific exit query is sent.
+func (c *Client) VerifyExactRoute(ctx context.Context, conn net.Conn, expected ...string) error {
+	_, err := c.tunnelRoute(ctx, conn, true, expected)
+	return err
+}
+
+func (c *Client) tunnelRoute(ctx context.Context, conn net.Conn, exact bool, expected []string) ([]string, error) {
 	if conn == nil {
 		return nil, errors.New("route proof has no connection")
 	}
@@ -88,12 +99,16 @@ func (c *Client) VerifiedRoute(ctx context.Context, conn net.Conn, expected ...s
 		if err := c.json(ctx, http.MethodGet, "/connections", nil, &response); err != nil {
 			return nil, fmt.Errorf("read live connections for route proof: %w", err)
 		}
+		var matched []string
 		for _, candidate := range response.Connections {
 			if int(candidate.Metadata.SourcePort) != local.Port {
 				continue
 			}
 			if candidate.Metadata.InboundPort != 0 && int(candidate.Metadata.InboundPort) != remote.Port {
 				continue
+			}
+			if exact && (candidate.Metadata.InboundPort == 0 || matched != nil || len(candidate.Chains) != len(expected)) {
+				return nil, errors.New("cannot uniquely establish the exact exit route")
 			}
 			for _, name := range expected {
 				if !slices.Contains(candidate.Chains, name) {
@@ -104,7 +119,13 @@ func (c *Client) VerifiedRoute(ctx context.Context, conn net.Conn, expected ...s
 					return nil, fmt.Errorf("live tunnel %d used chains [%s], missing %s", local.Port, strings.Join(quoted, ", "), model.QuoteName(name))
 				}
 			}
-			return candidate.Chains, nil
+			if !exact {
+				return candidate.Chains, nil
+			}
+			matched = candidate.Chains
+		}
+		if matched != nil {
+			return matched, nil
 		}
 		select {
 		case <-ctx.Done():

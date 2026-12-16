@@ -67,6 +67,41 @@ func TestVerifyRouteHonorsContextWhenTrackerMissing(t *testing.T) {
 	}
 }
 
+func TestExactExitRouteUsesBothPortsAndOneCompleteTracker(t *testing.T) {
+	t.Parallel()
+	conn, closePair := tcpPair(t)
+	defer closePair()
+	source := conn.LocalAddr().(*net.TCPAddr).Port
+	inbound := conn.RemoteAddr().(*net.TCPAddr).Port
+	tracker := func(port int, chains string) string {
+		return fmt.Sprintf(`{"metadata":{"sourcePort":%d,"inboundPort":%d},"chains":%s}`, source, port, chains)
+	}
+	right := tracker(inbound, `["node","bench"]`)
+	for _, tc := range []struct {
+		name, trackers string
+		ok             bool
+	}{
+		{"right listener", right, true},
+		{"another listener", tracker(inbound%65535+1, `["other"]`) + "," + right, true},
+		{"missing inbound", tracker(0, `["node","bench"]`), false},
+		{"uncertain second tracker", right + "," + tracker(0, `["node","bench"]`), false},
+		{"duplicate tracker", right + "," + right, false},
+		{"extra hop", tracker(inbound, `["node","bench","other"]`), false},
+		{"wrong group", tracker(inbound, `["node","other"]`), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				fmt.Fprintf(w, `{"connections":[%s]}`, tc.trackers)
+			}))
+			defer server.Close()
+			err := New(server.URL, "").VerifyExactRoute(context.Background(), conn, "bench", "node")
+			if (err == nil) != tc.ok {
+				t.Fatalf("VerifyExactRoute() error = %v, want success = %v", err, tc.ok)
+			}
+		})
+	}
+}
+
 func tcpPair(t *testing.T) (net.Conn, func()) {
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")

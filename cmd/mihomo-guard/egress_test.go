@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/lonelygo/mi-guard/internal/guard"
+	"github.com/lonelygo/mi-guard/internal/history"
 )
 
 func TestResolveEgressTarget(t *testing.T) {
@@ -46,6 +47,7 @@ func TestEgressAppDiagnostics(t *testing.T) {
 		want string
 	}{
 		{guard.ErrExitChanged, "发生了变化"},
+		{errors.Join(guard.ErrExitPersistence, history.ErrGoogleRegionSuperseded), "较新的观测"},
 		{guard.ErrExitPersistence, "写入"},
 		{guard.ErrExitConfiguration, "配置"},
 		{guard.ErrExitNoPublicIP, "公网 IP"},
@@ -66,6 +68,19 @@ func TestEgressAppDiagnostics(t *testing.T) {
 		err := writeEgress(context.Background(), io.Discard, "absent.yaml", options)
 		if err == nil || !strings.Contains(err.Error(), "--list") {
 			t.Errorf("missing argument error for %+v: %v", options, err)
+		}
+	}
+	for _, tc := range []struct {
+		options egressOptions
+		want    string
+	}{
+		{egressOptions{list: true, googleCountry: true}, "--list"},
+		{egressOptions{group: "direct", node: "a", googleCountry: true}, "--google-country"},
+		{egressOptions{group: "direct", googleCountry: true}, "配置"},
+	} {
+		err := writeEgress(context.Background(), io.Discard, "absent.yaml", tc.options)
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("options %+v returned %v, want %q", tc.options, err, tc.want)
 		}
 	}
 }

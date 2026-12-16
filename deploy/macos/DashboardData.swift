@@ -151,8 +151,21 @@ struct ExitObservation: Decodable, Hashable, Sendable {
     let country: String?
     let colo: String?
     let warp: String?
+    var google: GoogleRegionObservation? = nil
 
     var chainName: String { chain ?? "" }
+}
+
+struct GoogleRegionObservation: Decodable, Hashable, Sendable {
+    let at: Date
+    let country: String?
+    let status: String
+    var reason: String? = nil
+
+    var observedCountry: String? {
+        guard status == "observed", let country, !country.isEmpty else { return nil }
+        return country
+    }
 }
 
 struct ExitProbeInventory: Decodable, Hashable, Sendable {

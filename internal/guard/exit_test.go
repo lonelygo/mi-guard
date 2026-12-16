@@ -246,6 +246,104 @@ func TestObserveOrdinaryCurrentThroughStaticListenerAvoidsAllWrites(t *testing.T
 	}
 }
 
+func TestCurrentExitRegionPairUsesSameRouteAndKeepsTraceOnUnknown(t *testing.T) {
+	for _, tc := range []struct {
+		name, group, proxy, google, reason string
+		hops                               []string
+		budget, bytes                      int64
+	}{
+		{"direct SG", "direct", "http://127.0.0.1:17987", "SG", "", []string{"bench", "a"}, 2 << 20, 83000},
+		{"chained disagreement", "warp", "http://127.0.0.1:17988", "CN", "", []string{"chain"}, 2 << 20, 107000},
+		{"Google timeout", "direct", "http://127.0.0.1:17987", "", "timeout", []string{"bench", "a"}, 2 << 20, 147},
+		{"insufficient remaining budget", "direct", "http://127.0.0.1:17987", "", "budget", []string{"bench", "a"}, 128, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fixture, server := newControllerFixture(t)
+			runner := exitTestRunner(t, fixture, server, false)
+			runner.Cfg.Groups = []config.Group{{Name: "warp", Mode: config.GroupModeChain, Chain: "chain"}}
+			runner.Cfg.Speed.MonthlyBytes = tc.budget
+			fixture.mu.Lock()
+			bench := fixture.proxies["bench"]
+			bench.Now = "c"
+			fixture.proxies["bench"] = bench
+			fixture.mu.Unlock()
+			trace := probe.ExitResult{IP: "1.1.1.1", Country: "US"}
+			runner.exitCheck = checkedExit(fixture, tc.proxy, tc.hops, trace, nil)
+			calls := 0
+			lookup := func(ctx context.Context, proxyURL string, timeout time.Duration, check probe.RouteCheck) (string, int64, error) {
+				calls++
+				if _, err := runner.exitCheck(ctx, proxyURL, runner.Cfg.Speed.TraceURL, timeout, check); err != nil {
+					return "", 0, err
+				}
+				if tc.reason == "timeout" {
+					return "", tc.bytes, context.DeadlineExceeded
+				}
+				return tc.google, tc.bytes, nil
+			}
+			observation, err := runner.observeExit(context.Background(), tc.group, "", lookup)
+			if err != nil {
+				t.Fatal(err)
+			}
+			g := observation.Google
+			if observation.IP != trace.IP || observation.Country != trace.Country || g == nil ||
+				g.At.Before(observation.At) || g.Country != tc.google || g.Reason != tc.reason ||
+				(g.Status == history.GoogleRegionObserved) != (tc.reason == "") {
+				t.Fatalf("trace=%+v Google=%+v", observation, g)
+			}
+			wantCalls := 1
+			if tc.reason == "budget" {
+				wantCalls = 0
+			}
+			snap, err := runner.Store.Snapshot(context.Background())
+			if err != nil || calls != wantCalls || snap.UsedBytes != tc.bytes || snap.PendingBytes != 0 || len(snap.Samples) != 0 {
+				t.Fatalf("probe calls=%d usage=%+v err=%v", calls, snap, err)
+			}
+			stored, err := runner.Store.LatestExits(context.Background())
+			if err != nil || len(stored) != 1 || stored[0].Google == nil || *stored[0].Google != *g {
+				t.Fatalf("stored result=%+v err=%v", stored, err)
+			}
+			fixture.mu.Lock()
+			defer fixture.mu.Unlock()
+			if fixture.proxies["bench"].Now != "c" || fixture.proxies[tc.group].Now != "a" {
+				t.Fatal("query changed a selector")
+			}
+			for _, write := range fixture.writes {
+				if !strings.HasPrefix(write, "bench=") {
+					t.Fatalf("query wrote production selector: %q", write)
+				}
+			}
+		})
+	}
+}
+
+func TestCurrentRegionQueryDiscardsChangedRouteAndAccountsBody(t *testing.T) {
+	fixture, server := newControllerFixture(t)
+	runner := exitTestRunner(t, fixture, server, true)
+	runner.Cfg.Speed.MonthlyBytes = 2 << 20
+	runner.exitCheck = checkedExit(fixture, "http://127.0.0.1:17989", []string{"direct", "a"}, probe.ExitResult{IP: "8.8.8.8", Country: "US"}, nil)
+	calls := 0
+	lookup := func(context.Context, string, time.Duration, probe.RouteCheck) (string, int64, error) {
+		calls++
+		fixture.mu.Lock()
+		group := fixture.proxies["direct"]
+		group.Now = "b"
+		fixture.proxies["direct"] = group
+		fixture.mu.Unlock()
+		return "US", 32000, nil
+	}
+	if _, err := runner.observeExit(context.Background(), "direct", "b", lookup); !errors.Is(err, ErrExitConfiguration) || calls != 0 {
+		t.Fatal("accepted a specific node for a current-exit country check", err)
+	}
+	if _, err := runner.observeExit(context.Background(), "direct", "", lookup); !errors.Is(err, ErrExitChanged) || calls != 1 {
+		t.Fatal("did not discard evidence after concurrent selection changed", err)
+	}
+	assertNoExits(t, runner)
+	snap, err := runner.Store.Snapshot(context.Background())
+	if err != nil || snap.UsedBytes != 32000 || snap.PendingBytes != 0 {
+		t.Fatalf("discarded observation was not settled: %+v, %v", snap, err)
+	}
+}
+
 func TestObserveExitRestoresBenchWhenSelectionAppliesButResponseFails(t *testing.T) {
 	fixture, server := newControllerFixture(t)
 	runner := exitTestRunner(t, fixture, server, false)

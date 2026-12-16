@@ -10,18 +10,37 @@ import (
 
 const exitObservationRetention = 2048
 
+// ErrGoogleRegionSuperseded means the paired IP observation is no longer
+// current or a more recent, different Google reading already took its place.
+var ErrGoogleRegionSuperseded = errors.New("Google country reading was superseded")
+
+const (
+	GoogleRegionObserved = "observed"
+	GoogleRegionUnknown  = "unknown"
+)
+
+// GoogleRegionObservation is an independent reading of Google's public
+// Terms country version through the route in the containing exit record.
+type GoogleRegionObservation struct {
+	At      time.Time `json:"at"`
+	Country string    `json:"country,omitempty"`
+	Status  string    `json:"status"`
+	Reason  string    `json:"reason,omitempty"`
+}
+
 // ExitObservation is one route-proven public egress observation. Group, Chain
 // and Node form the exact route identity, so a later selection cannot inherit
 // an address observed through another node or path.
 type ExitObservation struct {
-	At      time.Time `json:"at"`
-	Group   string    `json:"group"`
-	Chain   string    `json:"chain"`
-	Node    string    `json:"node"`
-	IP      string    `json:"ip"`
-	Country string    `json:"country"`
-	Colo    string    `json:"colo"`
-	Warp    string    `json:"warp"`
+	At      time.Time                `json:"at"`
+	Group   string                   `json:"group"`
+	Chain   string                   `json:"chain"`
+	Node    string                   `json:"node"`
+	IP      string                   `json:"ip"`
+	Country string                   `json:"country"`
+	Colo    string                   `json:"colo"`
+	Warp    string                   `json:"warp"`
+	Google  *GoogleRegionObservation `json:"google,omitempty"`
 }
 
 func normalizeExitObservation(observation ExitObservation) (ExitObservation, error) {
@@ -54,7 +73,36 @@ func normalizeExitObservation(observation ExitObservation) (ExitObservation, err
 		return ExitObservation{}, errors.New("exit observation WARP status is invalid")
 	}
 	observation.At = observation.At.UTC()
+	if observation.Google != nil {
+		google, err := normalizeGoogleRegionObservation(*observation.Google)
+		if err != nil {
+			return ExitObservation{}, err
+		}
+		observation.Google = &google
+	}
 	return observation, nil
+}
+
+func normalizeGoogleRegionObservation(google GoogleRegionObservation) (GoogleRegionObservation, error) {
+	if google.At.IsZero() {
+		return GoogleRegionObservation{}, errors.New("Google country observation time is missing")
+	}
+	country, ok := model.NormalizeExitCountry(google.Country)
+	if !ok || (google.Status != GoogleRegionObserved && google.Status != GoogleRegionUnknown) ||
+		(google.Status == GoogleRegionObserved) != (country != "") {
+		return GoogleRegionObservation{}, errors.New("Google country observation status and country are invalid")
+	}
+	if google.Reason != "" && google.Status != GoogleRegionUnknown {
+		return GoogleRegionObservation{}, errors.New("an observed Google country cannot have an unknown reason")
+	}
+	switch google.Reason {
+	case "", "timeout", "route", "rate_limited", "http", "format", "network", "budget":
+	default:
+		return GoogleRegionObservation{}, errors.New("Google country observation reason is invalid")
+	}
+	google.At = google.At.UTC()
+	google.Country = country
+	return google, nil
 }
 
 func exitIdentity(value string, optional bool) (string, error) {
