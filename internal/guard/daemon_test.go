@@ -411,7 +411,7 @@ func TestSystemicMeasurementErrorDoesNotStartDegradationConfirmation(t *testing.
 			return model.Sample{Node: node, Error: probe.ErrRoute.Error()}, probe.ErrRoute
 		},
 	}
-	runtime.runActiveCheck(context.Background(), config.Group{Name: "warp", Chain: "chain"})
+	runtime.runActiveCheck(context.Background(), config.Group{Name: "warp", Chain: "chain"}, nil)
 	if measurements != 1 || runtime.groups["warp"].pendingSlow {
 		t.Fatalf("systemic error measurements=%d pending=%v", measurements, runtime.groups["warp"].pendingSlow)
 	}

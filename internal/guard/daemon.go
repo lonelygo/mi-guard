@@ -29,13 +29,17 @@ type daemonRuntime struct {
 }
 
 type groupRuntime struct {
-	current       string
-	heartFailures int
-	geoFailures   int
-	pendingSlow   bool
-	cooldownUntil time.Time
-	lastGeo       time.Time
-	generation    uint64
+	current            string
+	heartFailures      int
+	geoFailures        int
+	pendingSlow        bool
+	cooldownUntil      time.Time
+	lastGeo            time.Time
+	generation         uint64
+	countryWake        chan struct{}
+	recovering         bool
+	retryRecovery      time.Time
+	lastCountryRequest time.Time
 }
 
 // Daemon runs independent liveness and bandwidth schedulers. Liveness never
@@ -46,11 +50,18 @@ func (r *Runner) Daemon(ctx context.Context) error {
 	}
 	runtime := &daemonRuntime{runner: r, groups: make(map[string]*groupRuntime, len(r.Cfg.Groups))}
 	for _, group := range r.Cfg.Groups {
-		runtime.groups[group.Name] = &groupRuntime{}
+		runtime.groups[group.Name] = &groupRuntime{countryWake: make(chan struct{}, 1)}
 	}
 
-	runtime.wg.Add(4)
-	go runtime.heartbeatLoop(ctx)
+	for _, group := range r.Cfg.Groups {
+		runtime.wg.Add(1)
+		go runtime.heartbeatLoop(ctx, group)
+		if group.GoogleCountry != "" {
+			runtime.wg.Add(1)
+			go runtime.countryLoop(ctx, group)
+		}
+	}
+	runtime.wg.Add(3)
 	go runtime.fullScanLoop(ctx)
 	go runtime.activeScanLoop(ctx)
 	go runtime.geoLoop(ctx)
@@ -61,7 +72,7 @@ func (r *Runner) Daemon(ctx context.Context) error {
 	return ctx.Err()
 }
 
-func (d *daemonRuntime) heartbeatLoop(ctx context.Context) {
+func (d *daemonRuntime) heartbeatLoop(ctx context.Context, group config.Group) {
 	defer d.wg.Done()
 	interval := positiveDuration(d.runner.Cfg.Schedule.HeartbeatInterval, 30*time.Second)
 	backoff := time.Duration(0)
@@ -71,17 +82,11 @@ func (d *daemonRuntime) heartbeatLoop(ctx context.Context) {
 				return
 			}
 		}
-		hadControllerFailure := false
-		for _, group := range d.runner.Cfg.Groups {
-			if err := d.heartbeat(ctx, group); err != nil {
-				if ctx.Err() != nil {
-					return
-				}
-				d.runner.logWarn("heartbeat failed", "group", group.Name, "error", err)
-				hadControllerFailure = true
+		if err := d.heartbeat(ctx, group); err != nil {
+			if ctx.Err() != nil {
+				return
 			}
-		}
-		if hadControllerFailure {
+			d.runner.logWarn("heartbeat failed", "group", group.Name, "error", err)
 			backoff = nextBackoff(backoff)
 		} else {
 			backoff = 0
@@ -100,6 +105,9 @@ func (d *daemonRuntime) heartbeat(ctx context.Context, group config.Group) error
 	manual := d.observe(group.Name, proxy.Now)
 	if manual {
 		d.runner.logWarn("manual selection accepted", "group", group.Name, "node", proxy.Now)
+	}
+	if group.GoogleCountry != "" {
+		d.checkCountryRequest(group.Name)
 	}
 
 	started := time.Now()
@@ -142,6 +150,9 @@ func (d *daemonRuntime) heartbeat(ctx context.Context, group config.Group) error
 }
 
 func (d *daemonRuntime) recoverHard(ctx context.Context, group config.Group, current string) error {
+	if group.GoogleCountry != "" {
+		return d.recoverCountry(ctx, group, current, nil)
+	}
 	candidates, err := d.candidates(ctx, group.Name)
 	if err != nil {
 		return err
@@ -200,6 +211,9 @@ func (d *daemonRuntime) nextFullScan(ctx context.Context) (time.Duration, bool) 
 
 func (d *daemonRuntime) runFullScan(ctx context.Context, groups []config.Group) {
 	var summaries []string
+	// Protected direct and front selectors often have identical leaves.
+	// A single physical download can supply both independent latency rounds.
+	round := make(map[string]model.Sample)
 	var measuredBytes int64
 	var measured, attempted int
 	started := false
@@ -239,9 +253,9 @@ func (d *daemonRuntime) runFullScan(ctx context.Context, groups []config.Group) 
 			}
 			started = true
 		}
-		fresh, err := d.runner.Scan(ctx, candidates, "sweep", d.runner.Cfg.Speed.SweepBytes)
-		attempted += len(candidates)
-		for _, sample := range fresh {
+		fresh, downloads, err := d.sweepGroup(ctx, group, candidates, round)
+		attempted += len(downloads)
+		for _, sample := range downloads {
 			measuredBytes += sample.Bytes
 			if sample.Error == "" && sample.Mbps > 0 {
 				measured++
@@ -285,8 +299,9 @@ func (d *daemonRuntime) activeScanLoop(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-timer.C:
+			round := make(map[string]model.Sample)
 			for _, group := range d.runner.Cfg.Groups {
-				d.runActiveCheck(ctx, group)
+				d.runActiveCheck(ctx, group, round)
 			}
 			timer.Reset(interval)
 		}
@@ -302,7 +317,7 @@ func (d *daemonRuntime) geoLoop(ctx context.Context) {
 	}
 	for {
 		for _, group := range d.runner.Cfg.Groups {
-			if group.GeoProxy == "" {
+			if group.GeoProxy == "" || group.GoogleCountry != "" {
 				continue
 			}
 			proxy, err := d.stableProxy(ctx, group.Name)
@@ -322,7 +337,7 @@ func (d *daemonRuntime) geoLoop(ctx context.Context) {
 	}
 }
 
-func (d *daemonRuntime) runActiveCheck(ctx context.Context, group config.Group) {
+func (d *daemonRuntime) runActiveCheck(ctx context.Context, group config.Group, round map[string]model.Sample) {
 	proxy, err := d.stableProxy(ctx, group.Name)
 	if err != nil {
 		d.runner.logWarn("read active group failed", "group", group.Name, "error", err)
@@ -339,7 +354,7 @@ func (d *daemonRuntime) runActiveCheck(ctx context.Context, group config.Group) 
 		d.runner.logWarn("read latency baseline before active check failed", "group", group.Name, "error", err)
 		return
 	}
-	sample, err := d.measure(ctx, proxy.Now, "quick", d.runner.Cfg.Speed.QuickBytes)
+	sample, _, err := d.roundMeasurement(ctx, group, proxy.Now, "quick", d.runner.Cfg.Speed.QuickBytes, round)
 	if err != nil {
 		d.runner.logWarn("active speed check failed", "group", group.Name, "node", proxy.Now, "error", err)
 		return
@@ -432,7 +447,11 @@ func (d *daemonRuntime) confirmSlow(ctx context.Context, group config.Group, ini
 			seed, _ = d.candidateHistory(ctx, candidates, past, time.Now().Add(-age))
 		}
 	}
-	shortlist := alternativeNodes(current, policy.Rank(current, gate.Filter(seed), past, d.runner.Cfg.Selection.NearBestPct), 2)
+	limit := 2
+	if sameSweep && group.GoogleCountry != "" {
+		limit = len(seed)
+	}
+	shortlist := alternativeNodes(current, policy.Rank(current, gate.Filter(seed), past, d.runner.Cfg.Selection.NearBestPct), limit)
 	if !sameSweep {
 		shortlist = appendUnknownAlternatives(shortlist, current, candidates, 2)
 	}
@@ -487,7 +506,7 @@ func (d *daemonRuntime) confirmSlow(ctx context.Context, group config.Group, ini
 }
 
 func (d *daemonRuntime) maybeGeoCheck(ctx context.Context, group config.Group, current string) {
-	if group.GeoProxy == "" || d.runner.Cfg.Schedule.GeoInterval <= 0 {
+	if group.GoogleCountry != "" || group.GeoProxy == "" || d.runner.Cfg.Schedule.GeoInterval <= 0 {
 		return
 	}
 	if !d.geoDue(group.Name, d.runner.Cfg.Schedule.GeoInterval) {
@@ -579,7 +598,12 @@ func (d *daemonRuntime) observe(group, current string) bool {
 		state.heartFailures = 0
 		state.geoFailures = 0
 		state.pendingSlow = false
+		state.retryRecovery = time.Time{}
+		if state.countryWake != nil && d.runner.Cfg.Selection.GoogleCountry[group] != "" {
+			state.cooldownUntil = time.Time{}
+		}
 		state.generation++
+		state.wakeCountryCheck()
 	}
 	state.current = current
 	return manual
@@ -590,9 +614,12 @@ func (d *daemonRuntime) markSwitched(group, node string) {
 	defer d.mu.Unlock()
 	state := d.groups[group]
 	state.current = node
+	state.retryRecovery = time.Time{}
 	state.heartFailures = 0
 	state.geoFailures = 0
+	state.pendingSlow = false
 	state.generation++
+	state.wakeCountryCheck()
 	if d.runner.Cfg.Schedule.Cooldown > 0 {
 		state.cooldownUntil = time.Now().Add(d.runner.Cfg.Schedule.Cooldown)
 	} else {

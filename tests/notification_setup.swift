@@ -23,6 +23,8 @@ private struct NotificationSetupTests {
         let switchClick = DashboardDestination(action: click, thread: "mi-guard.switch", userInfo: ["guardConfigPath": source, "decisionID": "decision-1"])
         precondition(switchClick?.section == .selections && switchClick?.configURL?.path == source && switchClick?.decisionID == "decision-1")
         let summaryClick = DashboardDestination(action: click, thread: "mi-guard.summary", userInfo: [:])
+        let regionClick = DashboardDestination(action: click, thread: "mi-guard.region", userInfo: ["decisionID": "recovery"])
+        precondition(regionClick?.section == .selections && regionClick?.decisionID == "recovery")
         precondition(summaryClick?.section == .overview && summaryClick?.configURL == nil && summaryClick?.decisionID == nil)
         let inboxClick = DashboardDestination(action: click, thread: "mi-guard.switch",
                                               userInfo: ["notificationID": "notification-1", "decisionID": "decision-1"])

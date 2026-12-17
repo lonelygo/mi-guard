@@ -10,6 +10,7 @@ import (
 	"unicode"
 
 	"github.com/lonelygo/mi-guard/internal/config"
+	"github.com/lonelygo/mi-guard/internal/history"
 	"github.com/lonelygo/mi-guard/internal/model"
 	"github.com/lonelygo/mi-guard/internal/policy"
 )
@@ -23,6 +24,8 @@ type BenchTarget struct {
 	// DecisionTrigger overrides inference when a workflow reuses historical
 	// samples. Hard recovery keeps each sample's original measurement kind.
 	DecisionTrigger string
+	// CurrentGoogle documents an incumbent excluded from a recovery ranking.
+	CurrentGoogle *history.GoogleRegionObservation
 	// Evidence keeps all measurements behind a decision, including failures
 	// that policy ranking correctly omits from the selectable list.
 	Evidence []model.Sample

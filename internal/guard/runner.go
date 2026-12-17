@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"sync/atomic"
 	"time"
 
 	"github.com/lonelygo/mi-guard/internal/config"
@@ -27,11 +28,15 @@ type Runner struct {
 	Notify func(kind, title, body string)
 	// NotifyEvent links a switch notification to its durable decision record.
 	// Notify remains the compatibility path for summaries and older callers.
-	NotifyEvent func(kind, title, body, eventID string)
-	Log         *slog.Logger
+	NotifyEvent    func(kind, title, body, eventID string)
+	TryNotifyEvent func(kind, title, body, eventID string, onFailure func() error) bool
+	Log            *slog.Logger
 
-	geoCheck  func(context.Context, config.Group, []string) (probe.GeoResult, error)
-	exitCheck func(context.Context, string, string, time.Duration, probe.RouteCheck) (probe.ExitResult, error)
+	geoCheck     func(context.Context, config.Group, []string) (probe.GeoResult, error)
+	exitCheck    func(context.Context, string, string, time.Duration, probe.RouteCheck) (probe.ExitResult, error)
+	countryCheck countryLookup
+	// A 429 pauses further automatic lookups across this daemon's groups.
+	countryResume atomic.Int64
 }
 
 // A core can be shared by guard configs with different history files. Use a

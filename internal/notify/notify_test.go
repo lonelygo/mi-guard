@@ -72,6 +72,25 @@ func TestDisabledSenderDoesNotRunHelper(t *testing.T) {
 	}
 }
 
+func TestCountryAlertFailureReleasesIncidentForRetry(t *testing.T) {
+	app := fakeAppWithScript(t, "#!/bin/sh\nexit 1\n")
+	calls := 0
+	retry := func() error { calls++; return nil }
+	for _, enabled := range []bool{true, false} {
+		sender := New(config.Notifications{Enabled: true, Region: enabled, Helper: app}, "", nil)
+		if sender.TrySendEvent("region", "title", "body", "decision", retry) != enabled {
+			t.Fatal("wrong admission")
+		}
+		sender.Close()
+		if sender.TrySendEvent("region", "title", "body", "decision", retry) {
+			t.Fatal("closed sender accepted work")
+		}
+	}
+	if calls != 1 {
+		t.Fatalf("failure callback count = %d", calls)
+	}
+}
+
 func TestDeliveryIncludesAbsoluteDashboardConfigWithoutChangingHelperArguments(t *testing.T) {
 	output := filepath.Join(t.TempDir(), "context")
 	app := fakeAppWithScript(t, "#!/bin/sh\nprintf '%s\\n' \"$MI_GUARD_NOTIFICATION_CONFIG\" \"$#\" > "+shellQuote(output)+"\n")

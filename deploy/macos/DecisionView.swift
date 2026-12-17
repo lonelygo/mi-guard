@@ -25,7 +25,7 @@ struct ManagedRoutesCard: View {
                         HStack(spacing: 10) {
                             VStack(alignment: .leading, spacing: 3) {
                                 Text(verbatim: group.name).font(.callout.weight(.semibold)).lineLimit(1).truncationMode(.middle)
-                                Text(verbatim: group.chain.isEmpty ? "手动策略组" : "前置组 · \(group.chain)")
+                                Text(verbatim: group.managedRouteLabel)
                                     .font(.caption).flightSecondaryText().lineLimit(1).truncationMode(.middle)
                             }
                             Spacer(minLength: 4)
@@ -127,6 +127,12 @@ private struct DecisionDetailCard: View {
             }.font(.system(size: 17)).textSelection(.enabled)
             if let chain = decision.chain, !chain.isEmpty {
                 Text(verbatim: "验证路径  \(chain)").font(.callout).flightSecondaryText().textSelection(.enabled)
+            }
+            if let expected = decision.expectedCountry {
+                let scope = decision.chain?.isEmpty == false ? "前置" : "直出"
+                let current = decision.currentGoogle.map { "  ·  原节点 " + ExitObservationPresentation.googleLabel($0) } ?? ""
+                Label("Google 条款地区 · \(scope)须为 \(expected)\(current)", systemImage: "globe")
+                    .font(.callout).flightSecondaryText()
             }
 
             if decision.trigger != "manualSelect" {
@@ -231,6 +237,10 @@ private struct DecisionDetailCard: View {
     }
 
     private var evidenceExplanation: String {
+        if let expected = decision.expectedCountry {
+            let order = decision.trigger == "hardFailure" ? "按故障恢复顺序检查可用节点" : "按测速选优顺序逐个检查"
+            return "\(order)，仅允许 Google 条款地区明确为 \(expected) 的物理节点。地区不符或无法确认时跳过该候选。"
+        }
         if decision.trigger == "hardFailure" {
             return "故障恢复按长期可靠性排序执行节点与链路验证。严格地区模式要求出口匹配；宽松模式可在地区验证均未确认后采用首个链路可用候选。带宽是历史参考样本，常规带宽容差不参与故障恢复。"
         }
@@ -418,7 +428,12 @@ enum DecisionEvidencePresentation {
 
     static func validationLabel(_ candidate: DecisionCandidate, recovery: Bool) -> String? {
         if let validation = candidate.validation {
-            return DecisionAppearance.validation(validation)
+            let result = DecisionAppearance.validation(validation)
+            if let google = candidate.google {
+                let region = "Google " + ExitObservationPresentation.googleLabel(google)
+                return validation == "countryUnknown" ? region : region + " · " + result
+            }
+            return result
         }
         return recovery ? "在线验证结果未记录（旧记录）" : nil
     }
@@ -468,6 +483,7 @@ private enum DecisionAppearance {
         case "activeCheck": return "在用节点快筛"
         case "slowConfirmation": return "持续降速确认"
         case "hardFailure": return "链路故障恢复"
+        case "countryRecovery": return "Google 地区异常恢复"
         case "daemon": return "守护进程判断"
         default: return value?.isEmpty == false ? value! : "触发原因未记录"
         }
@@ -503,9 +519,11 @@ private enum DecisionAppearance {
         case "routeUnavailable": return "链路验证失败"
         case "regionProbeFailed": return "地区探测请求失败"
         case "regionMismatch": return "出口地区验证不符"
+        case "countryMismatch": return "地区不符，已跳过"
+        case "countryUnknown": return "Google 地区未确认，已跳过"
         case "routeProofFailed": return "无法证明验证流量经过目标链路"
         case "readbackFailed": return "切换回读验证失败"
-        case "notReached": return "此前已有候选结束本次选择，未执行在线验证"
+        case "notReached": return "本轮未执行在线验证"
         default: return "在线验证结果：\(value)"
         }
     }

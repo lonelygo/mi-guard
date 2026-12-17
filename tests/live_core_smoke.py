@@ -736,8 +736,8 @@ def check_egress(
 
 
 def check_map_actions(guard: Path, config: Path, port: int, secret: str) -> dict:
-    def request(op, group="Chain", *, node=None, token=None, failure=False):
-        args = [str(guard), "map-action", "-c", str(config), "-g", group, "--op", op]
+    def request(op, group="Chain", *, node=None, token=None, failure=False, source=config):
+        args = [str(guard), "map-action", "-c", str(source), "-g", group, "--op", op]
         if node is not None:
             args.extend(["--node", node])
         if token is not None:
@@ -767,6 +767,26 @@ def check_map_actions(guard: Path, config: Path, port: int, secret: str) -> dict
     request("plan", group="Manag", failure=True)
     if current() != initial or STATS.count("Origin /download") != before_plan:
         raise AssertionError("preview touched a selector or downloaded data")
+    # Real local controller and trace, no external request. A matching Trace
+    # must never authorize either selector when the Google budget is missing.
+    protected = config.with_name("protected-actions.yaml")
+    settings = config.read_text().replace("selection:\n", "selection:\n  google_country: {Managed: US, Mirror: US}\n")
+    settings, n = re.subn(r"(?m)^  monthly_bytes: \d+$", "  monthly_bytes: 128", settings)
+    assert n == 1
+    protected.write_text(re.sub(r"(?m)^  file: .*?$", "  file: protected-ledger.json", settings))
+    for group in ("Chain", "Mirror"):
+        preview = request("plan", group, source=protected)[-1]
+        assert preview["googleCountry"] == "US" and "follower" not in preview
+        assert preview["countryReserve"] > preview["remainingBytes"]
+        denied = request("select", group, node="Node Fast", token=preview["token"], failure=True, source=protected)[-1]
+        assert denied["error"]["code"] == "country-blocked", denied
+        assert current() == initial and STATS.count("Origin /download") == before_plan
+    blocked = json.loads(run_guard(guard, "history", "-c", str(protected)))
+    assert len(blocked["decisions"]) == 2
+    for event in blocked["decisions"]:
+        assert event["expectedCountry"] == "US"
+        assert event["candidates"][0]["google"]["reason"] == "budget"
+    assert {row["name"] for row in blocked["groups"] if row.get("expectedCountry") == "US"} == {"Managed", "Mirror"}
     automatic = request("plan", group="🧭 自动选线")[-1]
     if automatic["selectableNodes"] or not automatic["nodes"]:
         raise AssertionError("automatic group should offer testing only")

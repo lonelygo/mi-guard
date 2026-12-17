@@ -52,18 +52,21 @@ type LedgerSample struct {
 }
 
 type LedgerGroup struct {
-	Name           string                   `json:"name"`
-	Chain          string                   `json:"chain"`
-	Configured     bool                     `json:"configured"` // Backward-compatible managed-group flag.
-	Role           string                   `json:"role"`       // managed, follower or observed.
-	Node           string                   `json:"node"`       // Last recorded selection, as of LastSeen.
-	Since          *time.Time               `json:"since"`
-	LastSeen       *time.Time               `json:"lastSeen"`
-	GuardSelected  bool                     `json:"guardSelected"`
-	LongestNode    string                   `json:"longestNode"`
-	LongestSeconds float64                  `json:"longestSeconds"`
-	Egress         *history.ExitObservation `json:"egress,omitempty"`
-	LongestEgress  *history.ExitObservation `json:"longestEgress,omitempty"`
+	Name            string                           `json:"name"`
+	Chain           string                           `json:"chain"`
+	Configured      bool                             `json:"configured"` // Backward-compatible managed-group flag.
+	Role            string                           `json:"role"`       // managed, follower or observed.
+	Node            string                           `json:"node"`       // Last recorded selection, as of LastSeen.
+	Since           *time.Time                       `json:"since"`
+	LastSeen        *time.Time                       `json:"lastSeen"`
+	GuardSelected   bool                             `json:"guardSelected"`
+	LongestNode     string                           `json:"longestNode"`
+	LongestSeconds  float64                          `json:"longestSeconds"`
+	Egress          *history.ExitObservation         `json:"egress,omitempty"`
+	LongestEgress   *history.ExitObservation         `json:"longestEgress,omitempty"`
+	ExpectedCountry string                           `json:"expectedCountry,omitempty"`
+	MemberGoogle    *history.GoogleRegionObservation `json:"memberGoogle,omitempty"`
+	FinalGoogle     *history.GoogleRegionObservation `json:"finalGoogle,omitempty"`
 }
 
 func writeDashboardHistory(out io.Writer, path string) error {
@@ -95,6 +98,14 @@ func writeDashboardHistoryForDecision(out io.Writer, path, decisionID string) er
 	}
 	if exitErr != nil {
 		result.EgressWarning = "无法读取出口观测记录，测速与线路选用历史仍可正常查看。"
+	}
+	if len(cfg.Selection.GoogleCountry) != 0 {
+		watches, watchErr := store.CountryWatches()
+		if watchErr != nil {
+			result.EgressWarning += "无法读取 Google 地区巡检记录。"
+		} else {
+			dashboardCountryWatches(cfg, result.Groups, past.Selections, watches)
+		}
 	}
 	if !past.LastSweep.IsZero() {
 		result.LastSweep = &past.LastSweep
@@ -161,7 +172,9 @@ func dashboardGroups(cfg config.Config, selections map[string]history.SelectionT
 	}
 	for _, g := range cfg.Groups {
 		included[g.Name] = true
-		rows = append(rows, dashboardGroup(g.Name, g.Chain, dashboardRoleManaged, selections[g.Name], byIdentity))
+		row := dashboardGroup(g.Name, g.Chain, dashboardRoleManaged, selections[g.Name], byIdentity)
+		row.ExpectedCountry = g.GoogleCountry
+		rows = append(rows, row)
 	}
 	followers := make(map[string]bool)
 	for _, group := range cfg.Groups {
@@ -180,6 +193,29 @@ func dashboardGroups(cfg config.Config, selections map[string]history.SelectionT
 		}
 	}
 	return rows
+}
+
+// The first rows are managed groups in config order. Match the unredacted
+// identities and tenure, never a sanitized display name or an earlier stint.
+func dashboardCountryWatches(cfg config.Config, rows []LedgerGroup, selections map[string]history.SelectionTenure, watches map[string]history.CountryWatch) {
+	for i, group := range cfg.Groups {
+		tenure := selections[group.Name]
+		if group.GoogleCountry == "" || tenure.Node == "" {
+			continue
+		}
+		current := func(chain string) *history.GoogleRegionObservation {
+			w := watches[history.CountryWatchKey(group.Name, chain)]
+			if w.Node != tenure.Node || w.Expected != group.GoogleCountry ||
+				w.Google.At.Before(tenure.Since) && w.ConfirmedAt.Before(tenure.Since) {
+				return nil
+			}
+			return &w.Google
+		}
+		rows[i].MemberGoogle = current("")
+		if group.Chain != "" {
+			rows[i].FinalGoogle = current(group.Chain)
+		}
+	}
 }
 
 func dashboardGroup(name, chain, role string, tenure history.SelectionTenure, exits map[exitIdentity]history.ExitObservation) LedgerGroup {

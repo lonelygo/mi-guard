@@ -735,7 +735,11 @@ enum ExitObservationPresentation {
     }
 
     static func googleCountryLabel(_ observation: ExitObservation) -> String {
-        guard let google = observation.google else { return "尚未查询" }
+        googleLabel(observation.google)
+    }
+
+    static func googleLabel(_ google: GoogleRegionObservation?) -> String {
+        guard let google else { return "尚未查询" }
         if let country = google.observedCountry { return country }
         let detail: String
         switch google.reason {
@@ -806,6 +810,22 @@ private struct SelectionGroupRow: View {
         return "已观测 " + DashboardFormat.duration(seconds)
     }
 
+    @ViewBuilder private func countryStatus(_ title: String, expected: String, result: GoogleRegionObservation?) -> some View {
+        let code = result?.observedCountry
+        let status = code ?? (result == nil ? "待测" : "未确认")
+        Text(verbatim: title + " " + status)
+            .font(.caption.weight(.medium))
+            .foregroundColor(code == nil ? .secondary : code == expected ? DashboardStyle.accent : Color(nsColor: .systemOrange))
+            .help("Google 条款地区 · 预期 \(expected) · \(ExitObservationPresentation.googleLabel(result))")
+    }
+
+    @ViewBuilder private func countryDetail(_ title: String, result: GoogleRegionObservation?) -> some View {
+        if let result {
+            Text(verbatim: "\(title)  \(ExitObservationPresentation.googleLabel(result))  ·  \(DashboardFormat.stamp.string(from: result.at))")
+                .font(.caption.monospacedDigit())
+        }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             DashboardDisclosureButton(isExpanded: $expanded) {
@@ -813,6 +833,14 @@ private struct SelectionGroupRow: View {
                     Text(verbatim: group.name).font(.callout.weight(.semibold))
                     Text(verbatim: groupSubtitle)
                         .font(.caption).flightSecondaryText()
+                    if let expected = group.expectedCountry {
+                        HStack(spacing: 10) {
+                            countryStatus(group.chain.isEmpty ? "Google" : "Google 前置", expected: expected, result: group.memberGoogle)
+                            if !group.chain.isEmpty {
+                                countryStatus("出口", expected: expected, result: group.finalGoogle)
+                            }
+                        }
+                    }
                 }
                 Spacer(minLength: 8)
                 VStack(alignment: .trailing, spacing: 3) {
@@ -834,6 +862,14 @@ private struct SelectionGroupRow: View {
                     } else { Text("尚未记录选用时段") }
                     if !group.longestNode.isEmpty {
                         Text(verbatim: "最长观测  " + group.longestNode + " · " + DashboardFormat.duration(group.longestSeconds))
+                    }
+                    if let expected = group.expectedCountry {
+                        Text(verbatim: "Google 巡检 · 预期 " + expected)
+                            .font(.caption.weight(.semibold)).padding(.top, 4)
+                        countryDetail(group.chain.isEmpty ? "直出" : "前置", result: group.memberGoogle)
+                        if !group.chain.isEmpty {
+                            countryDetail("最终出口", result: group.finalGoogle)
+                        }
                     }
                     if let observation {
                         ExitObservationDetail(observation: observation, chain: group.chain, title: "最近实测出口")
@@ -871,7 +907,7 @@ private struct SelectionGroupRow: View {
     private var groupSubtitle: String {
         switch group.effectiveRole {
         case .managed:
-            return group.chain.isEmpty ? "手动策略组" : "前置组 · " + group.chain
+            return group.managedRouteLabel
         case .follower:
             return group.chain.isEmpty ? "随动策略组" : "随动策略组 · " + group.chain
         case .observed:

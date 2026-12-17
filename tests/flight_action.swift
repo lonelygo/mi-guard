@@ -24,6 +24,11 @@ private enum FlightActionTests {
         precondition(plan.schema == "map-action/v1" && plan.group == "WARP-US")
         precondition(plan.current == "node-a" && plan.selectableNodes == ["node-a", "node-b"])
         precondition(plan.follower?.group == "美国节点" && plan.remainingBytes == 5_000_000)
+        precondition(plan.googleCountry == nil && plan.canAffordSelection)
+        let protectedJSON = planJSON.replacingOccurrences(of: #""remainingBytes":5000000"#,
+            with: #""remainingBytes":1048576,"countryReserve":1048577,"googleCountry":"US""#)
+        let protectedPlan = try JSONDecoder().decode(FlightActionPlan.self, from: Data(protectedJSON.utf8))
+        precondition(protectedPlan.googleCountry == "US" && !protectedPlan.canAffordSelection)
         precondition(plan.isManualSelector)
         let failedPlan = try JSONDecoder().decode(FlightActionPlan.self, from: Data(planErrorJSON.utf8))
         precondition(failedPlan.token.isEmpty && failedPlan.error?.code == "group-not-found")

@@ -41,17 +41,19 @@ func newDecision(target BenchTarget, ranked []model.Sample, bench bool, nearBest
 		nearBestPct = 100
 	}
 	event := history.Decision{
-		ID:          id,
-		At:          at,
-		Source:      "daemon",
-		Group:       safeDecisionLabel(target.Group.Name),
-		Chain:       safeDecisionLabel(target.Group.Chain),
-		Before:      safeDecisionLabel(target.Current),
-		After:       safeDecisionLabel(target.Current),
-		Action:      "failed",
-		Trigger:     trigger,
-		NearBestPct: nearBestPct,
-		MinMbps:     target.Group.MinMbps,
+		ID:              id,
+		At:              at,
+		Source:          "daemon",
+		Group:           safeDecisionLabel(target.Group.Name),
+		Chain:           safeDecisionLabel(target.Group.Chain),
+		Before:          safeDecisionLabel(target.Current),
+		After:           safeDecisionLabel(target.Current),
+		Action:          "failed",
+		Trigger:         trigger,
+		ExpectedCountry: target.Group.GoogleCountry,
+		CurrentGoogle:   target.CurrentGoogle,
+		NearBestPct:     nearBestPct,
+		MinMbps:         target.Group.MinMbps,
 	}
 	if trigger != "hardFailure" && target.LatencyGate.Factor > 0 {
 		event.LatencyFactor = target.LatencyGate.Factor
@@ -363,7 +365,7 @@ func safeDecisionReason(action, reason string) string {
 	safePrefixes := []string{
 		"用户手动选择指定节点", "已选中指定节点",
 		"测速专用组仅用于扫描", "组类型为 ", "当前选择指向测速专用组", "没有测速成功且可直接选择的候选节点",
-		"Google 地区校验未通过", "出口地区不符，按宽松策略", "地区探测失败，按宽松策略", "地区结果未确认，按宽松策略",
+		"Google 地区校验未通过", "Google 地区校验通过", "出口地区不符，按宽松策略", "地区探测失败，按宽松策略", "地区结果未确认，按宽松策略",
 		"跟随目标是测速专用组", "跟随组已被其他操作修改", "跟随组当前选择指向测速专用组",
 		"跟随组没有同名的直接成员", "跟随组已选中同一节点",
 		"延迟筛选后",
@@ -386,6 +388,12 @@ func safeDecisionError(err error) string {
 	switch {
 	case errors.Is(err, ErrManualOverride):
 		return "选择已被其他操作修改"
+	case errors.Is(err, ErrExitChanged):
+		return "校验时线路已变化，本次结果已作废"
+	case errors.Is(err, ErrExitRestore):
+		return "无法确认测速组已恢复，已停止切换"
+	case errors.Is(err, ErrCountryBlocked):
+		return "Google 地区校验未通过，保留原选择"
 	case errors.Is(err, context.Canceled):
 		return "操作已取消"
 	case errors.Is(err, context.DeadlineExceeded):

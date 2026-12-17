@@ -39,6 +39,40 @@ func captureHistory(t *testing.T, args ...string) ([]byte, error) {
 	return data, runErr
 }
 
+func TestDashboardWatchOnlyShowsActualCurrentTenure(t *testing.T) {
+	cfg := config.Config{Groups: []config.Group{{Name: "front", Chain: "chain", GoogleCountry: "US"}, {Name: "direct", GoogleCountry: "SG"}}}
+	current := time.Now().UTC()
+	selections := map[string]history.SelectionTenure{
+		"front":  {Node: "one", Since: current, LastSeen: current},
+		"direct": {Node: "two", Since: current, LastSeen: current},
+	}
+	observation := func(node, country string, at time.Time) history.CountryWatch {
+		return history.CountryWatch{Node: node, Expected: country, Google: history.GoogleRegionObservation{At: at, Status: "observed", Country: country}}
+	}
+	watches := map[string]history.CountryWatch{
+		history.CountryWatchKey("front", ""):      observation("one", "US", current),
+		history.CountryWatchKey("front", "chain"): observation("one", "US", current.Add(-time.Minute)),
+		history.CountryWatchKey("direct", ""):     observation("one", "SG", current),
+	}
+	rows := dashboardGroups(cfg, selections, nil)
+	dashboardCountryWatches(cfg, rows, selections, watches)
+	if rows[0].MemberGoogle == nil || rows[0].FinalGoogle != nil || rows[1].MemberGoogle != nil || rows[1].ExpectedCountry != "SG" {
+		t.Fatal("a watch leaked to a different path or earlier tenure", rows)
+	}
+	preflight := observation("two", "SG", current.Add(-time.Second))
+	preflight.ConfirmedAt = current
+	watches[history.CountryWatchKey("direct", "")] = preflight
+	dashboardCountryWatches(cfg, rows, selections, watches)
+	if rows[1].MemberGoogle == nil || !rows[1].MemberGoogle.At.Equal(preflight.Google.At) {
+		t.Fatal("lost a verified preflight or rewrote its timestamp")
+	}
+	selections["direct"] = history.SelectionTenure{Node: "two", Since: current.Add(time.Minute)}
+	dashboardCountryWatches(cfg, rows, selections, watches)
+	if rows[1].MemberGoogle != nil {
+		t.Fatal("a later return to the same node inherited the previous permit")
+	}
+}
+
 func TestHistoryDefaultConfigAndMissingDataAreReadOnly(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)

@@ -28,8 +28,8 @@ type ManualSelectionRequest struct {
 	Follower        *ManualFollowerExpectation
 }
 
-// SelectNode performs a verified manual selection without creating a speed
-// sample or consuming the bandwidth budget. A confirmed primary result is
+// SelectNode never downloads a speed sample. On protected groups it does
+// account for the country response. A confirmed primary result is
 // returned even when its independently guarded follower later reports drift.
 func (r *Runner) SelectNode(ctx context.Context, request ManualSelectionRequest) (results []SelectionResult, resultErr error) {
 	if request.Group == "" || request.ExpectedCurrent == "" || request.Node == "" {
@@ -48,7 +48,7 @@ func (r *Runner) SelectNode(ctx context.Context, request ManualSelectionRequest)
 
 	var notificationOld, notificationDetail string
 	var notificationResult model.Sample
-	resultErr = withSelectorLock(ctx, "apply", func() error {
+	resultErr = withSelectionLock(ctx, group, func() error {
 		primary := SelectionResult{
 			Group: group.Name, Before: request.ExpectedCurrent, After: request.ExpectedCurrent, Action: "error",
 		}
@@ -111,12 +111,15 @@ func (r *Runner) SelectNode(ctx context.Context, request ManualSelectionRequest)
 			}
 		}
 
-		chosen, detail, err := r.selectRanked(ctx, group, current, []model.Sample{{Node: request.Node}}, snapshotFollower, recordCandidate)
+		chosen, detail, err := r.selectRanked(ctx, group, current, []model.Sample{{Node: request.Node}}, snapshotFollower, recordCandidate, &event)
 		if err != nil {
 			if observed, readErr := r.Core.Proxy(ctx, group.Name); readErr == nil {
 				primary.After = observed.Now
 			}
 			primary.Reason = "指定节点未通过线路验证"
+			if errors.Is(err, ErrCountryBlocked) {
+				primary.Reason = detail
+			}
 			results = append(results, primary)
 			return err
 		}
@@ -160,7 +163,12 @@ func (r *Runner) SelectNode(ctx context.Context, request ManualSelectionRequest)
 	if len(journalResults) > 0 && journalResults[0].Action == "error" {
 		journalResults[0].Action = "failed"
 	}
-	completeDecision(&event, journalResults, resultErr)
+	if errors.Is(resultErr, ErrCountryBlocked) && len(journalResults) > 0 {
+		journalResults[0].Action = "skipped"
+		completeDecision(&event, journalResults, nil)
+	} else {
+		completeDecision(&event, journalResults, resultErr)
+	}
 	decisionErr := recordDecision(ctx, r.Store, event)
 	eventID := ""
 	if decisionErr == nil && r.Store != nil {
@@ -170,6 +178,9 @@ func (r *Runner) SelectNode(ctx context.Context, request ManualSelectionRequest)
 	}
 	if notificationResult.Node != "" {
 		r.notifySwitch(group, notificationOld, notificationResult, notificationDetail, eventID, "manualSelect")
+	}
+	if group.GoogleCountry != "" && resultErr == nil && (event.Action == "kept" || event.Action == "switched") {
+		r.reportCountryDecision(ctx, group, event, eventID)
 	}
 	return results, resultErr
 }

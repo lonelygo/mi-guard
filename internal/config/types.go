@@ -37,6 +37,8 @@ type Schedule struct {
 	RecheckDelay      time.Duration `yaml:"recheck_delay"`
 	Cooldown          time.Duration `yaml:"cooldown"`
 	GeoInterval       time.Duration `yaml:"geo_interval"`
+	GoogleInterval    time.Duration `yaml:"google_interval"`
+	GoogleRetry       time.Duration `yaml:"google_retry_interval"`
 }
 type Speed struct {
 	LegacyStreams       *int          `yaml:"streams_per_node,omitempty"`
@@ -60,7 +62,18 @@ type Selection struct {
 	SlowConfirmations    int               `yaml:"slow_confirmations"`
 	SyncDirect           bool              `yaml:"sync_direct_on_warp_switch"`
 	FollowGroups         map[string]string `yaml:"follow_groups"`
+	GoogleCountry        map[string]string `yaml:"google_country"`
 	MaxAge               time.Duration     `yaml:"max_sample_age"`
+}
+
+// LinkedSelector resolves the configured direct peer, including independent
+// selectors that used to follow the front.
+func (s Selection) LinkedSelector(g Group) string {
+	name := s.FollowGroups[g.Name]
+	if name == "" && g.Mode != GroupModeSelector {
+		name = g.Direct
+	}
+	return name
 }
 
 // Follower returns the selector to mirror after a verified primary change.
@@ -68,13 +81,13 @@ func (s Selection) Follower(g Group) string {
 	if !s.SyncDirect {
 		return ""
 	}
-	if name := s.FollowGroups[g.Name]; name != "" {
-		return name
-	}
-	if g.Mode == GroupModeSelector {
+	name := s.LinkedSelector(g)
+	// A protected selector owns its recovery, even with an older follow
+	// mapping still present in the YAML.
+	if s.GoogleCountry[name] != "" {
 		return ""
 	}
-	return g.Direct
+	return name
 }
 
 type History struct {
@@ -92,18 +105,20 @@ type Notifications struct {
 	Enabled bool   `yaml:"enabled"`
 	Summary bool   `yaml:"summary"`
 	Switch  bool   `yaml:"switch"`
+	Region  bool   `yaml:"region"`
 	Helper  string `yaml:"helper"`
 }
 type Group struct {
-	Name        string  `yaml:"name"`
-	Mode        string  `yaml:"mode"`
-	Chain       string  `yaml:"chain"`
-	Direct      string  `yaml:"direct"`
-	GeoProxy    string  `yaml:"geo_proxy"`
-	ExpectedGeo string  `yaml:"expected_geo"`
-	StrictGeo   bool    `yaml:"strict_geo"`
-	Exclude     string  `yaml:"exclude_regex"`
-	MinMbps     float64 `yaml:"min_mbps"`
+	Name          string  `yaml:"name"`
+	Mode          string  `yaml:"mode"`
+	Chain         string  `yaml:"chain"`
+	Direct        string  `yaml:"direct"`
+	GeoProxy      string  `yaml:"geo_proxy"`
+	ExpectedGeo   string  `yaml:"expected_geo"`
+	StrictGeo     bool    `yaml:"strict_geo"`
+	Exclude       string  `yaml:"exclude_regex"`
+	MinMbps       float64 `yaml:"min_mbps"`
+	GoogleCountry string  `yaml:"-"`
 }
 
 // ProbeTarget is the live Mihomo route to verify after a selection.

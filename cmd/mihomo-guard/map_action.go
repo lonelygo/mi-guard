@@ -23,6 +23,7 @@ import (
 	"github.com/lonelygo/mi-guard/internal/mihomo"
 	"github.com/lonelygo/mi-guard/internal/model"
 	"github.com/lonelygo/mi-guard/internal/notify"
+	"github.com/lonelygo/mi-guard/internal/probe"
 )
 
 const mapActionSchema = "map-action/v1"
@@ -60,6 +61,8 @@ type mapActionPlan struct {
 	BytesPerStream    int64              `json:"bytesPerStream"`
 	GroupBytes        int64              `json:"groupBytes"`
 	RemainingBytes    *int64             `json:"remainingBytes,omitempty"`
+	GoogleCountry     string             `json:"googleCountry,omitempty"`
+	CountryReserve    int64              `json:"countryReserve,omitempty"`
 	MeasurementNotice string             `json:"measurementNotice,omitempty"`
 	SelectionNotice   string             `json:"selectionNotice,omitempty"`
 	Token             string             `json:"token"`
@@ -244,6 +247,7 @@ func runMapAction(ctx context.Context, out io.Writer, path string, options mapAc
 		sender := notify.New(prepared.runner.Cfg.Notifications, path, log)
 		defer sender.Close()
 		prepared.runner.Notify, prepared.runner.NotifyEvent, prepared.runner.Log = sender.Send, sender.SendEvent, log
+		prepared.runner.TryNotifyEvent = sender.TrySendEvent
 		if err := encoder.Encode(mapActionProgress{Schema: mapActionSchema, Event: "progress", Op: options.op,
 			Phase: "select", Completed: 0, Total: 1, Node: options.node}); err != nil {
 			return err
@@ -307,6 +311,10 @@ func prepareMapAction(ctx context.Context, path, query string) (preparedMapActio
 		managed = config.Group{Name: query, Mode: config.GroupModeSelector}
 	}
 	basePlan.Group, basePlan.Chain = managed.Name, managed.Chain
+	if managed.GoogleCountry != "" {
+		basePlan.GoogleCountry = managed.GoogleCountry
+		basePlan.CountryReserve = probe.GoogleCountryReadLimit
+	}
 	if managed.Name == cfg.Mihomo.TestGroup {
 		return preparedMapAction{}, &mapActionError{Code: "test-group", Message: "the dedicated test selector cannot be a map action target"}
 	}
@@ -348,8 +356,7 @@ func prepareMapAction(ctx context.Context, path, query string) (preparedMapActio
 		basePlan.MeasurementNotice = "dedicated benchmark selector or listener is not safely wired"
 	} else {
 		target := guard.BenchTarget{Group: managed, Type: front.Type, Current: front.Now}
-		expanded := *runner
-		expanded.Cfg = cfg
+		expanded := guard.Runner{Cfg: cfg, Core: runner.Core}
 		expanded.Cfg.Groups = slices.DeleteFunc(append([]config.Group(nil), cfg.Groups...), func(group config.Group) bool { return group.Name == managed.Name })
 		nodes, candidateErr := expanded.BenchCandidates(ctx, target, false)
 		if candidateErr != nil {
@@ -445,8 +452,7 @@ func mapActionMeasurementRunner(runner *guard.Runner, op string) *guard.Runner {
 	if op != "quick" {
 		return runner
 	}
-	copyRunner := *runner
-	copyRunner.Cfg = runner.Cfg
+	copyRunner := guard.Runner{Cfg: runner.Cfg, Core: runner.Core, Store: runner.Store, Log: runner.Log}
 	copyRunner.Cfg.Speed.BenchStreams = 1
 	return &copyRunner
 }
@@ -530,6 +536,8 @@ func classifyMapActionError(err error, fallback string) *mapActionError {
 		return &mapActionError{Code: "insufficient-quota", Message: "download quota is exhausted"}
 	case errors.Is(err, guard.ErrManualOverride):
 		return &mapActionError{Code: "stale-preview", Message: "live selection changed after preview", Retryable: true}
+	case errors.Is(err, guard.ErrCountryBlocked):
+		return &mapActionError{Code: "country-blocked", Message: "Google 地区校验未通过，已保留原节点", Retryable: true}
 	default:
 		message := "map action failed"
 		if fallback == "measurement-failed" {

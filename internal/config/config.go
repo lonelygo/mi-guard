@@ -112,7 +112,54 @@ func LoadGuard(path string) (Config, error) {
 			return c, err
 		}
 	}
-	return c, c.validate()
+	if err := c.validate(); err != nil {
+		return c, err
+	}
+	if err := c.configureCountries(); err != nil {
+		return c, err
+	}
+	return c, nil
+}
+
+// Only explicitly named selectors can be promoted. A typo must not silently
+// leave a production group on the legacy, permissive geo path.
+func (c *Config) configureCountries() error {
+	targets := c.Selection.GoogleCountry
+	if len(targets) == 0 {
+		return nil
+	}
+	declared := make(map[string]bool)
+	for i := range c.Groups {
+		group := &c.Groups[i]
+		declared[group.Name] = true
+		group.GoogleCountry = targets[group.Name]
+	}
+	for _, group := range c.Groups {
+		follower := c.Selection.LinkedSelector(group)
+		country, protected := targets[follower]
+		if !protected || declared[follower] {
+			continue
+		}
+		if follower == "" || follower == c.Mihomo.TestGroup {
+			return errors.New("invalid google_country selector")
+		}
+		for _, existing := range c.Groups {
+			if existing.Chain == follower {
+				return fmt.Errorf("google_country needs a select group, not chain %s", model.QuoteName(follower))
+			}
+		}
+		c.Groups = append(c.Groups, Group{
+			Name: follower, Mode: GroupModeSelector, GoogleCountry: country,
+			Exclude: group.Exclude, MinMbps: group.MinMbps,
+		})
+		declared[follower] = true
+	}
+	for name, country := range targets {
+		if strings.TrimSpace(name) == "" || !declared[name] || country != "US" && country != "SG" {
+			return fmt.Errorf("selection.google_country needs an exact managed or linked selector name and US or SG, got %s = %q", model.QuoteName(name), country)
+		}
+	}
+	return nil
 }
 
 func (c Config) validate() error {
@@ -128,6 +175,9 @@ func (c Config) validate() error {
 		return fmt.Errorf("mihomo.test_proxy: %w", err)
 	}
 	s := c.Schedule
+	if s.GoogleInterval <= 0 || s.GoogleRetry <= 0 || s.GoogleRetry > s.GoogleInterval {
+		return errors.New("schedule.google_retry_interval must be positive and no longer than google_interval")
+	}
 	if s.HeartbeatInterval <= 0 || s.HeartbeatTimeout <= 0 || s.HeartbeatFailures < 1 || s.FullInterval <= 0 || s.ActiveInterval < 0 || s.RecheckDelay <= 0 || s.Cooldown < 0 || s.GeoInterval <= 0 {
 		return errors.New("invalid schedule interval or heartbeat_failures")
 	}

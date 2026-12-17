@@ -53,6 +53,7 @@ struct FlightActionIssue: Decodable, Hashable, Sendable {
         case "insufficient-quota": return "本期剩余额度不足，测速未执行；请刷新计划查看最新预算。"
         case "quota-unavailable": return "无法读取本期剩余额度，测速未执行。"
         case "node-not-found": return "目标节点已不在当前候选中，请刷新预览。"
+        case "country-blocked": return "Google 条款地区不符或无法确认，已保留原节点。可在线路选用中查看详情。"
         case "group-not-found": return "当前配置中已找不到这个组。"
         case "preview-required": return "执行前需要重新打开并确认操作预览。"
         default: return message
@@ -87,6 +88,8 @@ struct FlightActionPlan: Decodable, Hashable, Sendable {
     let error: FlightActionIssue?
     let measurementNotice: String?
     let selectionNotice: String?
+    let googleCountry: String?
+    let countryReserve: Int64?
 
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
@@ -109,12 +112,20 @@ struct FlightActionPlan: Decodable, Hashable, Sendable {
         error = try values.decodeIfPresent(FlightActionIssue.self, forKey: .error)
         measurementNotice = try values.decodeIfPresent(String.self, forKey: .measurementNotice)
         selectionNotice = try values.decodeIfPresent(String.self, forKey: .selectionNotice)
+        googleCountry = try values.decodeIfPresent(String.self, forKey: .googleCountry)
+        countryReserve = try values.decodeIfPresent(Int64.self, forKey: .countryReserve)
     }
 
     private enum CodingKeys: String, CodingKey {
         case schema, op, query, group, chain, type, current, nodes, selectableNodes, follower
         case quickBytes, benchStreams, bytesPerStream, groupBytes, remainingBytes, token, error
-        case measurementNotice, selectionNotice
+        case measurementNotice, selectionNotice, googleCountry, countryReserve
+    }
+
+    var canAffordSelection: Bool {
+        guard googleCountry != nil else { return true }
+        guard let countryReserve, countryReserve > 0 else { return false }
+        return FlightActionBudget.permits(cost: countryReserve, remaining: remainingBytes)
     }
 
     var isManualSelector: Bool {

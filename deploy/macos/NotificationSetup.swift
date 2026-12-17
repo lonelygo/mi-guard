@@ -62,7 +62,7 @@ struct DashboardDestination: Equatable {
             section = .notifications
         } else {
             // Banners delivered by v0.2.0 do not contain an inbox identifier.
-            section = thread == "mi-guard.switch" ? .selections : .overview
+            section = thread == "mi-guard.switch" || thread == "mi-guard.region" ? .selections : .overview
         }
         if let path = userInfo["guardConfigPath"] as? String, path.hasPrefix("/") {
             configURL = URL(fileURLWithPath: path).standardizedFileURL

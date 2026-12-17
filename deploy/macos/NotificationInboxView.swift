@@ -131,6 +131,7 @@ private struct NotificationRecordCard: View {
     private var symbol: String {
         switch record.kind {
         case "switch": return "arrow.triangle.branch"
+        case "region": return "globe"
         case "summary": return "checkmark.circle"
         default: return "bell"
         }

@@ -25,7 +25,9 @@ schedule:
   active_interval: 2h        # 在用节点的带宽快筛周期。0s 关闭快筛。
   recheck_delay: 1m          # 连续降速复测之间的间隔，须大于 0。
   cooldown: 5m               # 切换后的冷静期，约束性能和地区切换。0s 关闭，硬断线可直接恢复。
-  geo_interval: 5m           # 已启用地区校验的组多久复查一次，须大于 0。
+  geo_interval: 5m           # 旧版域名校验的复查周期，须大于 0。
+  google_interval: 30m       # 受保护组的在用节点和当前链式出口复查周期。
+  google_retry_interval: 1m  # 地区异常时首次复查的间隔，持续异常逐步退避。
 
 # 探测 URL 使用绝对 HTTP(S) 地址。带宽以 Mbps 表示，下载额度以字节表示。
 speedtest:
@@ -56,6 +58,13 @@ selection:
   # follow_groups:
   #   primary-group-1: direct-group-1
   #   primary-group-2: direct-group-2
+  google_country: {}          # 按完整组名启用 Google 条款地区校验。支持 US 和 SG。
+  # 启用示例，替换上一行。列出的直出组独立监测、恢复，停止跟随前置组。
+  # google_country:
+  #   primary-group-1: US      # 校验前置物理节点，独立观测当前链式最终出口。
+  #   direct-group-1: US
+  #   primary-group-2: SG
+  #   direct-group-2: SG
   max_sample_age: 36h         # 选取复测备选时可复用的历史带宽样本年龄上限，须大于 0。
 
 history:
@@ -72,6 +81,7 @@ notifications:
   enabled: true              # macOS 通知总开关。
   summary: true              # 全组扫描结束后发送一条摘要。
   switch: true               # 发送实际换线结果。
+  region: true               # 发送地区异常和恢复通知。
   helper: auto               # 自动找到安装包、源码构建或用户 Applications 下的助手，也可指定 .app 或可执行文件路径。
 
 # 省略 groups 会使用下面两个默认链式示例。显式提供 groups 会替换整个列表。
@@ -82,8 +92,9 @@ notifications:
 # chain 模式用 name 选择链式前置，要求填写不同名的 chain，可选择性地添加跟随组 direct。
 # 下例中，Mihomo 链节点 dialer-proxy-1 通过 dialer-proxy: primary-group-1 使用前置组。
 # selector 模式直接管理 name，省略 chain 和 direct。可应用的节点须直接属于 name，也须在 test_group 中。
-# 各组的 name、chain、direct 和专用测速组的名称应各自唯一。将跟随组改为独立管理时，先移除原 direct 引用。
-# geo_proxy 和 expected_geo 成对设置。两者都留空时跳过地区检查。
+# 各组的 name、chain、direct 和专用测速组的名称应各自唯一。已用 direct 指定的组可直接列入 google_country。
+# geo_proxy 和 expected_geo 成对设置，留空时跳过旧版域名校验。
+# 列入 google_country 的组以 Google 条款地区为准，忽略旧版域名回退。当前链式最终出口需要独立的固定监听。
 # 设置 geo_proxy 时，其监听在 chain 模式绑定 chain，在 selector 模式绑定 name。
 groups:
   - name: primary-group-1

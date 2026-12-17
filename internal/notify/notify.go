@@ -40,10 +40,11 @@ type Sender struct {
 }
 
 type message struct {
-	kind    string
-	title   string
-	body    string
-	eventID string
+	kind      string
+	title     string
+	body      string
+	eventID   string
+	onFailure func() error
 }
 
 func New(configuration config.Notifications, configPath string, logger *slog.Logger) *Sender {
@@ -78,18 +79,26 @@ func (s *Sender) Send(kind, title, body string) {
 // optional opaque ID is passed as an extra helper argument. The 0.1.4 helper
 // parses named send arguments and ignores this appended flag during upgrades.
 func (s *Sender) SendEvent(kind, title, body, eventID string) {
+	s.TrySendEvent(kind, title, body, eventID, nil)
+}
+
+// TrySendEvent returns false for rejected submissions. Once accepted, the
+// delivery goroutine reports failures so a durable incident can be retried.
+func (s *Sender) TrySendEvent(kind, title, body, eventID string, onFailure func() error) bool {
 	if !s.allowed(kind) {
-		return
+		return false
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
-		return
+		return false
 	}
 	select {
-	case s.queue <- message{kind: kind, title: title, body: body, eventID: eventID}:
+	case s.queue <- message{kind: kind, title: title, body: body, eventID: eventID, onFailure: onFailure}:
+		return true
 	default:
 		s.logger.Warn("notification queue full", "kind", kind, "title", title)
+		return false
 	}
 }
 
@@ -150,6 +159,8 @@ func (s *Sender) allowed(kind string) bool {
 		return s.config.Summary
 	case "switch":
 		return s.config.Switch
+	case "region":
+		return s.config.Region
 	default:
 		return true
 	}
@@ -158,11 +169,17 @@ func (s *Sender) allowed(kind string) bool {
 func (s *Sender) run() {
 	defer s.wg.Done()
 	for item := range s.queue {
-		if s.ctx.Err() != nil {
-			return
+		err := s.ctx.Err()
+		if err == nil {
+			err = s.deliver(item)
 		}
-		if err := s.deliver(item); err != nil {
+		if err != nil {
 			s.logger.Warn("notification delivery failed", "kind", item.kind, "error", err)
+			if item.onFailure != nil {
+				if err := item.onFailure(); err != nil {
+					s.logger.Warn("notification retry state update failed", "kind", item.kind, "error", err)
+				}
+			}
 		}
 	}
 }

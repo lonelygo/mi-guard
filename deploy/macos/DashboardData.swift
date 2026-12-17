@@ -55,6 +55,8 @@ struct DecisionRecord: Decodable, Hashable, Identifiable, Sendable {
     let latencyThresholdMS: Double?
     let candidates: [DecisionCandidate]?
     let followers: [DecisionFollower]?
+    var expectedCountry: String? = nil
+    var currentGoogle: GoogleRegionObservation? = nil
 
     var evidence: [DecisionCandidate] { candidates ?? [] }
     var followResults: [DecisionFollower] { followers ?? [] }
@@ -86,6 +88,7 @@ struct DecisionCandidate: Decodable, Hashable, Sendable {
     let validationOrder: Int?
     let validation: String?
     let selected: Bool?
+    var google: GoogleRegionObservation? = nil
 }
 
 struct DecisionFollower: Decodable, Hashable, Identifiable, Sendable {
@@ -133,9 +136,16 @@ struct LedgerGroup: Decodable, Hashable, Sendable {
     var role: LedgerGroupRole? = nil
     var egress: ExitObservation? = nil
     var longestEgress: ExitObservation? = nil
+    var expectedCountry: String? = nil
+    var memberGoogle: GoogleRegionObservation? = nil
+    var finalGoogle: GoogleRegionObservation? = nil
 
     var effectiveRole: LedgerGroupRole { role ?? (configured ? .managed : .observed) }
     var canProbeExit: Bool { effectiveRole == .managed || effectiveRole == .follower }
+    var managedRouteLabel: String {
+        if !chain.isEmpty { return "前置组 · " + chain }
+        return expectedCountry == nil ? "手动策略组" : "独立直出组"
+    }
 }
 
 enum LedgerGroupRole: String, Decodable, Hashable, Sendable {

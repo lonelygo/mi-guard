@@ -43,6 +43,12 @@ func (r *Runner) ApplyBenchTarget(ctx context.Context, target BenchTarget, ranke
 
 func (r *Runner) applySelections(ctx context.Context, target BenchTarget, ranked []model.Sample, bench bool) (results []SelectionResult, resultErr error) {
 	group := target.Group
+	if managed, ok := r.Managed(group.Name); ok && managed.GoogleCountry != "" {
+		if group.Chain != "" && group.Chain != managed.Chain {
+			return nil, errors.New("country-protected group has a different configured path")
+		}
+		group, target.Group = managed, managed
+	}
 	if group.Name == "" {
 		return nil, errors.New("empty group name")
 	}
@@ -50,7 +56,7 @@ func (r *Runner) applySelections(ctx context.Context, target BenchTarget, ranked
 	recordCandidate := recordDecisionCandidate(&event)
 	var notificationOld, notificationDetail string
 	var notificationResult model.Sample
-	resultErr = withSelectorLock(ctx, "apply", func() error {
+	resultErr = withSelectionLock(ctx, group, func() error {
 		primary := SelectionResult{Group: group.Name, Before: target.Current, After: target.Current, Action: "skipped"}
 		if group.Name == r.Cfg.Mihomo.TestGroup {
 			primary.Reason = "测速专用组仅用于扫描，不能作为切换目标"
@@ -86,7 +92,7 @@ func (r *Runner) applySelections(ctx context.Context, target BenchTarget, ranked
 		}
 		var eligible []model.Sample
 		for _, sample := range ranked {
-			unmeasured := !bench && event.Trigger == "hardFailure" && sample.Mbps == 0
+			unmeasured := !bench && group.GoogleCountry == "" && event.Trigger == "hardFailure" && sample.Mbps == 0
 			if sample.Error != "" || sample.Failures > 0 && sample.Failures >= sample.Attempts ||
 				!unmeasured && (sample.Mbps <= 0 || math.IsNaN(sample.Mbps) || math.IsInf(sample.Mbps, 0)) {
 				recordCandidate(sample.Node, "measurementFailed", false)
@@ -99,12 +105,15 @@ func (r *Runner) applySelections(ctx context.Context, target BenchTarget, ranked
 			}
 		}
 		if len(eligible) == 0 {
-			if allBandwidthExcluded(target.LatencyGate, target.Evidence) {
+			if allBandwidthExcluded(target.LatencyGate, target.Evidence) && target.CurrentGoogle == nil {
 				primary.Action, primary.Reason = "kept", noLatencyCandidate
 				results = append(results, primary)
 				return r.recordSelection(ctx, primary, primaryObserved)
 			}
 			primary.Reason = "没有测速成功且可直接选择的候选节点"
+			if allBandwidthExcluded(target.LatencyGate, target.Evidence) {
+				primary.Reason = noLatencyCandidate
+			}
 			results = append(results, primary)
 			return nil
 		}
@@ -121,7 +130,12 @@ func (r *Runner) applySelections(ctx context.Context, target BenchTarget, ranked
 				return nil // Follower availability is independent of the primary.
 			}
 		}
-		chosen, detail, err := r.selectRanked(ctx, group, current, eligible, snapshotFollower, recordCandidate)
+		chosen, detail, err := r.selectRanked(ctx, group, current, eligible, snapshotFollower, recordCandidate, &event)
+		if errors.Is(err, ErrCountryBlocked) {
+			primary.Reason = detail
+			results = append(results, primary)
+			return nil
+		}
 		if err != nil {
 			return err
 		}
@@ -171,6 +185,9 @@ func (r *Runner) applySelections(ctx context.Context, target BenchTarget, ranked
 	if notificationResult.Node != "" {
 		r.notifySwitch(group, notificationOld, notificationResult, notificationDetail, eventID, event.Trigger)
 	}
+	if group.GoogleCountry != "" && resultErr == nil {
+		r.reportCountryDecision(ctx, group, event, eventID)
+	}
 	return results, resultErr
 }
 
@@ -194,7 +211,26 @@ func nonSelectorReason(typ string) string {
 }
 
 func (r *Runner) followSelection(ctx context.Context, name string, before model.Proxy, snapshotErr error, primary config.Group, chosen model.Sample) (SelectionResult, error) {
+	if primary.GoogleCountry == "" {
+		return r.followUnderLock(ctx, name, before, snapshotErr, primary, chosen)
+	}
+	// Protected primaries release the global lock after their commit. A
+	// legacy follower still needs it while verifying and applying the mirror.
 	out := SelectionResult{Group: name, Before: before.Now, Action: "skipped"}
+	err := withSelectorLock(ctx, "apply", func() error {
+		var err error
+		out, err = r.followUnderLock(ctx, name, before, snapshotErr, primary, chosen)
+		return err
+	})
+	return out, err
+}
+
+func (r *Runner) followUnderLock(ctx context.Context, name string, before model.Proxy, snapshotErr error, primary config.Group, chosen model.Sample) (SelectionResult, error) {
+	out := SelectionResult{Group: name, Before: before.Now, Action: "skipped"}
+	if managed, ok := r.Managed(name); ok && managed.GoogleCountry != "" {
+		out.Reason = "直出组独立执行 Google 地区校验"
+		return out, nil
+	}
 	if name == r.Cfg.Mihomo.TestGroup || name == primary.Name {
 		out.Reason = "跟随目标是测速专用组或前置组本身"
 		return out, nil
@@ -222,7 +258,7 @@ func (r *Runner) followSelection(ctx context.Context, name string, before model.
 		group := r.benchGroup(config.Group{Name: name})
 		_, detail, err := r.selectRanked(ctx, group, now, []model.Sample{chosen}, func() error {
 			return r.verifySelection(ctx, primary, chosen.Node)
-		}, nil)
+		}, nil, nil)
 		if err != nil {
 			out.After = ""
 			if observed, readErr := r.Core.Proxy(ctx, name); readErr == nil {

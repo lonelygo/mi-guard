@@ -189,6 +189,9 @@ struct FlightActionSheet: View {
             actionFact("完整测速方式", value: "\(plan.benchStreams) 流 · 每流 \(FlightActionFormat.bytes(plan.bytesPerStream))")
             actionFact("全组最大预算", value: FlightActionFormat.bytes(plan.groupBytes))
             actionFact("本期剩余额度", value: plan.remainingBytes.map(FlightActionFormat.bytes) ?? "未配置 / 未知")
+            if let country = plan.googleCountry, let reserve = plan.countryReserve {
+                actionFact("切换前校验", value: "Google \(country) · 预留 \(FlightActionFormat.bytes(reserve))，按实结算")
+            }
             Text("预览会锁定当前组状态；若配置、当前成员或候选集发生变化，执行前会要求刷新。")
                 .font(.caption2).flightSecondaryText().fixedSize(horizontal: false, vertical: true)
         }
@@ -229,13 +232,17 @@ struct FlightActionSheet: View {
                     .font(.caption).foregroundColor(.orange).fixedSize(horizontal: false, vertical: true)
             }
             if !quotaKnown {
-                Text("无法读取本期剩余额度，测速不可执行；手动切换不产生下载预算，仍可使用。")
+                Text("无法读取本期剩余额度，暂时不能测速。")
                     .font(.caption).foregroundColor(.orange).fixedSize(horizontal: false, vertical: true)
             } else if quickShortfall > 0 || benchShortfall > 0 {
                 let rows = [quickShortfall > 0 ? "轻量探测还差 \(FlightActionFormat.bytes(quickShortfall))" : nil,
                             benchShortfall > 0 ? "完整测速还差 \(FlightActionFormat.bytes(benchShortfall))" : nil]
                     .compactMap { $0 }
-                Text(rows.joined(separator: "；") + "。手动切换不产生下载预算，仍可使用。")
+                Text(rows.joined(separator: " · "))
+                    .font(.caption).foregroundColor(.orange).fixedSize(horizontal: false, vertical: true)
+            }
+            if !plan.canAffordSelection {
+                Text("无法预留 Google 地区校验额度，暂时不能切换。")
                     .font(.caption).foregroundColor(.orange).fixedSize(horizontal: false, vertical: true)
             }
             if plan.isManualSelector, !plan.selectableNodes.isEmpty, selectionAvailable {
@@ -257,13 +264,13 @@ struct FlightActionSheet: View {
                             controller.execute(.select, node: lockedNode, source: source)
                         }
                         .keyboardShortcut(.defaultAction)
-                        .disabled(controller.running != nil || !actionCurrent)
+                        .disabled(controller.running != nil || !actionCurrent || !plan.canAffordSelection)
                     }
                     .padding(10).background(Color.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: 8))
                 } else {
                     Button("预览切换") { selection.lock(current: plan.current) }
                         .disabled(selection.selectedNode.isEmpty || selection.selectedNode == plan.current
-                                  || controller.running != nil || !actionCurrent)
+                                  || controller.running != nil || !actionCurrent || !plan.canAffordSelection)
                 }
             } else if plan.isManualSelector {
                 Text(plan.selectionNotice ?? "当前 Selector 没有可直接手动选择的物理成员。")

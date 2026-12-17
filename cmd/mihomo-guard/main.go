@@ -264,7 +264,8 @@ func run(ctx context.Context, args []string) error {
 	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
 	sender := notify.New(c.Notifications, path, log)
 	defer sender.Close()
-	r := &guard.Runner{Cfg: c, Core: mihomo.New(c.Mihomo.Controller, c.Mihomo.Secret), Store: history.New(c.History.File, c.History.SamplesPerNode, c.Speed.BillingDay), Notify: sender.Send, NotifyEvent: sender.SendEvent, Log: log}
+	r := &guard.Runner{Cfg: c, Core: mihomo.New(c.Mihomo.Controller, c.Mihomo.Secret), Store: history.New(c.History.File, c.History.SamplesPerNode, c.Speed.BillingDay),
+		Notify: sender.Send, NotifyEvent: sender.SendEvent, TryNotifyEvent: sender.TrySendEvent, Log: log}
 	if cmd == "status" {
 		return status(ctx, r, live)
 	}
@@ -332,9 +333,9 @@ func status(ctx context.Context, r *guard.Runner, live bool) error {
 	out := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
 	fmt.Fprintln(out, "GROUP\tCURRENT\tMEMBERS\tPROBE")
 	for _, g := range r.Cfg.Groups {
-		direct := g.Direct
-		if mapped := r.Cfg.Selection.FollowGroups[g.Name]; mapped != "" {
-			direct = mapped
+		direct := r.Cfg.Selection.LinkedSelector(g)
+		if r.Cfg.Selection.GoogleCountry[direct] != "" {
+			direct = "" // Already listed as an independently monitored group.
 		}
 		for _, name := range []string{g.Name, direct} {
 			if name == "" {
@@ -348,6 +349,9 @@ func status(ctx context.Context, r *guard.Runner, live bool) error {
 			label := "-"
 			if name == g.Name {
 				label = g.ProbeTarget()
+				if g.GoogleCountry != "" {
+					label += " (Google " + g.GoogleCountry + ")"
+				}
 			}
 			fmt.Fprintf(out, "%s\t%s\t%d\t%s\n", name, p.Now, len(p.All), label)
 		}
@@ -364,7 +368,20 @@ func status(ctx context.Context, r *guard.Runner, live bool) error {
 			} else {
 				fmt.Printf("%s heartbeat: %d ms\n", target, ms)
 			}
-			if g.GeoProxy != "" {
+			if g.GoogleCountry != "" {
+				obs, err := r.ObserveCurrentExitRegions(ctx, g.Name)
+				if err != nil {
+					fmt.Printf("%s Google country unavailable: %v\n", target, err)
+					continue
+				}
+				actual := "unknown"
+				if obs.Google != nil && obs.Google.Status == history.GoogleRegionObserved {
+					actual = obs.Google.Country
+				} else if obs.Google != nil {
+					actual += " (" + obs.Google.Reason + ")"
+				}
+				fmt.Printf("%s google=%s expected=%s ip=%s trace=%s\n", target, actual, g.GoogleCountry, obs.IP, obs.Country)
+			} else if g.GeoProxy != "" {
 				geo, e := r.ExitStatus(ctx, g)
 				fmt.Printf("%s geo_ok=%t domain=%s ip=%s colo=%s loc=%s", target, geo.OK, geo.Domain, geo.IP, geo.Colo, geo.Loc)
 				if e != nil {

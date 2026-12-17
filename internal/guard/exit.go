@@ -152,7 +152,18 @@ func (r *Runner) ObserveExit(ctx context.Context, groupName, requestedNode strin
 // ObserveCurrentExitRegions compares the trace and anonymous Google Terms
 // observations on the route that is already selected by the operator.
 func (r *Runner) ObserveCurrentExitRegions(ctx context.Context, groupName string) (history.ExitObservation, error) {
-	return r.observeExit(ctx, groupName, "", probe.GoogleCountryChecked)
+	observation, err := r.observeExit(ctx, groupName, "", probe.GoogleCountryChecked)
+	if err == nil && observation.Google != nil {
+		if group, ok := r.Managed(observation.Group); ok && group.GoogleCountry != "" {
+			r.saveCountryWatch(ctx, group, observation.Node, observation.Chain, observation.Google, time.Time{})
+			if observation.Google.Status == history.GoogleRegionObserved && observation.Google.Country != group.GoogleCountry {
+				if e := r.Store.RequestCountryCheck(ctx, group.Name); e != nil {
+					r.logWarn("request early country check failed", "group", group.Name, "error", e)
+				}
+			}
+		}
+	}
+	return observation, err
 }
 
 type countryLookup func(context.Context, string, time.Duration, probe.RouteCheck) (string, int64, error)
@@ -208,7 +219,25 @@ func (r *Runner) exitTarget(ctx context.Context, group string) (ExitTarget, erro
 	return ExitTarget{}, fmt.Errorf("group %s has no safely observable public exit", model.QuoteName(group))
 }
 
+type routeInspector func(proxyURL string, hops ...string) (history.ExitObservation, error)
+
 func (r *Runner) observeManagedExit(ctx context.Context, target ExitTarget, google countryLookup) (history.ExitObservation, error) {
+	observation, err := r.readManagedExit(ctx, target, func(proxyURL string, hops ...string) (history.ExitObservation, error) {
+		return r.inspectExit(ctx, target, target.Current, proxyURL, google, hops...)
+	})
+	if err != nil {
+		return history.ExitObservation{}, err
+	}
+	if err := r.Store.RecordExit(ctx, observation); err != nil {
+		return history.ExitObservation{}, errors.Join(ErrExitPersistence, err)
+	}
+	if _, err := r.Store.RecordSelection(ctx, observation.Group, observation.Node, observation.At, false); err != nil {
+		return history.ExitObservation{}, fmt.Errorf("%w: %v", ErrExitPersistence, err)
+	}
+	return observation, nil
+}
+
+func (r *Runner) readManagedExit(ctx context.Context, target ExitTarget, inspect routeInspector) (history.ExitObservation, error) {
 	group, ok := r.Managed(target.Group)
 	if !ok || group.Chain != target.Chain {
 		return history.ExitObservation{}, fmt.Errorf("%w: managed exit %s is no longer configured", ErrExitUnavailable, model.QuoteName(target.Group))
@@ -239,7 +268,7 @@ func (r *Runner) observeManagedExit(ctx context.Context, target ExitTarget, goog
 	if err != nil || !physical(front) || front.Dialer != "" {
 		return history.ExitObservation{}, errors.Join(ErrExitUnavailable, err)
 	}
-	observation, err := r.inspectExit(ctx, target, target.Current, proxyURL, google, group.Chain)
+	observation, err := inspect(proxyURL, group.Chain)
 	if err != nil {
 		return history.ExitObservation{}, errors.Join(ErrExitUnavailable, err)
 	}
@@ -254,12 +283,6 @@ func (r *Runner) observeManagedExit(ctx context.Context, target ExitTarget, goog
 	frontAfter, err := r.Core.Proxy(ctx, after.Now)
 	if err != nil || !physical(frontAfter) || frontAfter.Dialer != "" || frontAfter.Provider != front.Provider || frontAfter.Type != front.Type {
 		return history.ExitObservation{}, errors.Join(ErrExitChanged, err)
-	}
-	if err := r.Store.RecordExit(ctx, observation); err != nil {
-		return history.ExitObservation{}, errors.Join(ErrExitPersistence, err)
-	}
-	if _, err := r.Store.RecordSelection(ctx, observation.Group, observation.Node, observation.At, false); err != nil {
-		return history.ExitObservation{}, fmt.Errorf("%w: %v", ErrExitPersistence, err)
 	}
 	return observation, nil
 }
@@ -279,7 +302,21 @@ func managedExitProxy(coreFile *config.CoreFile, group config.Group) (string, er
 }
 
 func (r *Runner) observeOrdinaryExit(ctx context.Context, target ExitTarget, node string, requireCurrent bool, google countryLookup) (observation history.ExitObservation, err error) {
-	recordCurrent := false
+	observation, err = r.readDirectExit(ctx, target, node, requireCurrent, func(proxyURL string, hops ...string) (history.ExitObservation, error) {
+		return r.inspectExit(ctx, target, node, proxyURL, google, hops...)
+	})
+	if err != nil {
+		return history.ExitObservation{}, err
+	}
+	if err := r.recordOrdinaryExit(ctx, observation, node == target.Current); err != nil {
+		return history.ExitObservation{}, errors.Join(ErrExitPersistence, err)
+	}
+	return observation, nil
+}
+
+// readDirectExit lends the isolated selector for one checked route. A
+// candidate probe must never start a production selection tenure.
+func (r *Runner) readDirectExit(ctx context.Context, target ExitTarget, node string, requireCurrent bool, inspect routeInspector) (observation history.ExitObservation, err error) {
 	err = withSelectorLock(ctx, "measure", func() (resultErr error) {
 		inventory, err := r.Core.Inventory(ctx)
 		if err != nil {
@@ -294,7 +331,7 @@ func (r *Runner) observeOrdinaryExit(ctx context.Context, target ExitTarget, nod
 			return fmt.Errorf("node %s is not a direct physical proxy", model.QuoteName(node))
 		}
 		observingCurrent := node == selector.Now
-		if requireCurrent && !observingCurrent {
+		if selector.Now != target.Current || requireCurrent && !observingCurrent {
 			return fmt.Errorf("%w: ordinary selector changed before observation", ErrExitChanged)
 		}
 
@@ -303,14 +340,13 @@ func (r *Runner) observeOrdinaryExit(ctx context.Context, target ExitTarget, nod
 			return errors.Join(ErrExitConfiguration, fmt.Errorf("read serving core routing metadata: %w", err))
 		}
 		if proxyURL, found := localListenerURL(coreFile, target.Group); found && observingCurrent {
-			observation, err = r.inspectExit(ctx, target, node, proxyURL, google, target.Group, node)
+			observation, err = inspect(proxyURL, target.Group, node)
 			if err != nil {
 				return errors.Join(ErrExitUnavailable, err)
 			}
-			if err := r.verifyCurrentDirectExit(ctx, target.Group, candidate); err != nil {
+			if err := r.verifyDirectExit(ctx, target.Group, selector.Now, candidate); err != nil {
 				return err
 			}
-			recordCurrent = true
 			return nil
 		}
 
@@ -344,6 +380,8 @@ func (r *Runner) observeOrdinaryExit(ctx context.Context, target ExitTarget, nod
 				default:
 					if restoreErr := r.Core.Select(restoreCtx, r.Cfg.Mihomo.TestGroup, original); restoreErr != nil {
 						resultErr = errors.Join(resultErr, fmt.Errorf("%w: %v", ErrExitRestore, restoreErr))
+					} else if restored, e := r.Core.Proxy(restoreCtx, r.Cfg.Mihomo.TestGroup); e != nil || restored.Now != original {
+						resultErr = errors.Join(resultErr, ErrExitRestore)
 					}
 				}
 			}()
@@ -352,7 +390,7 @@ func (r *Runner) observeOrdinaryExit(ctx context.Context, target ExitTarget, nod
 			}
 		}
 
-		observation, err = r.inspectExit(ctx, target, node, r.Cfg.Mihomo.TestProxy, google, r.Cfg.Mihomo.TestGroup, node)
+		observation, err = inspect(r.Cfg.Mihomo.TestProxy, r.Cfg.Mihomo.TestGroup, node)
 		if err != nil {
 			return errors.Join(ErrExitUnavailable, err)
 		}
@@ -360,30 +398,21 @@ func (r *Runner) observeOrdinaryExit(ctx context.Context, target ExitTarget, nod
 		if err != nil || selected.Now != node {
 			return errors.Join(ErrExitChanged, err)
 		}
-		if observingCurrent {
-			if err := r.verifyCurrentDirectExit(ctx, target.Group, candidate); err != nil {
-				return err
-			}
-			recordCurrent = true
-		}
-		return nil
+		return r.verifyDirectExit(ctx, target.Group, selector.Now, candidate)
 	})
 	if err != nil {
 		return history.ExitObservation{}, err
 	}
-	if err := r.recordOrdinaryExit(ctx, observation, recordCurrent); err != nil {
-		return history.ExitObservation{}, errors.Join(ErrExitPersistence, err)
-	}
 	return observation, nil
 }
 
-func (r *Runner) verifyCurrentDirectExit(ctx context.Context, group string, before model.Proxy) error {
+func (r *Runner) verifyDirectExit(ctx context.Context, group, current string, before model.Proxy) error {
 	inventory, err := r.Core.Inventory(ctx)
 	if err != nil {
 		return errors.Join(ErrExitChanged, err)
 	}
 	selector, member := inventory[group], inventory[before.Name]
-	if selector.Type != "Selector" || selector.Now != before.Name || !slices.Contains(selector.All, before.Name) ||
+	if selector.Type != "Selector" || selector.Now != current || !slices.Contains(selector.All, before.Name) ||
 		!physical(member) || member.Dialer != "" || member.Type != before.Type || member.Provider != before.Provider {
 		return ErrExitChanged
 	}

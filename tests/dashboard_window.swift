@@ -47,6 +47,8 @@ private struct DashboardWindowTests {
         try await waitForRead(controller)
         let first = try requireSnapshot(controller)
         precondition(first.samples.count > 30 && first.groups.count == 4 && first.pendingBytes == 16_777_216)
+        precondition(first.groups[1].memberGoogle?.observedCountry == "US" && first.groups[1].finalGoogle?.observedCountry == "CN")
+        precondition(first.groups[2].expectedCountry == "SG" && first.groups[2].memberGoogle?.observedCountry == "SG")
         precondition(Set(first.samples.map(\.streams)) == [1, 4])
         precondition(first.samples.contains { !$0.successful })
         let history = DashboardHistory(first.samples)
@@ -131,6 +133,23 @@ private struct DashboardWindowTests {
         precondition(latency.latencyFactor == 1.5 && latency.latencyThresholdMS == nil)
         precondition(DecisionEvidencePresentation.validationLabel(latency.evidence[0], recovery: false)?.contains("抖动阈值") == true)
         precondition(DecisionEvidencePresentation.validationLabel(latency.evidence[1], recovery: false)?.contains("缺少有效") == true)
+
+        let countryJSON = #"""
+        {
+          "id":"region","at":"2026-12-15T10:00:00Z","source":"daemon",
+          "group":"direct","action":"switched","trigger":"countryRecovery","expectedCountry":"SG",
+          "currentGoogle":{"at":"2026-12-15T09:59:59Z","country":"CN","status":"observed"},
+          "candidates":[
+            {"node":"a","validation":"countryMismatch","google":{"at":"2026-12-15T10:00:01Z","status":"observed","country":"IR"}},
+            {"node":"b","validation":"countryUnknown","google":{"at":"2026-12-15T10:00:02Z","status":"unknown","reason":"timeout"}},
+            {"node":"c","validation":"passed","google":{"at":"2026-12-15T10:00:03Z","status":"observed","country":"SG"}}
+          ]
+        }
+        """#.data(using: .utf8)!
+        let country = try decoder.decode(DecisionRecord.self, from: countryJSON)
+        precondition(country.expectedCountry == "SG" && country.currentGoogle?.observedCountry == "CN")
+        let labels = country.evidence.compactMap { DecisionEvidencePresentation.validationLabel($0, recovery: false) }
+        precondition(labels == ["Google IR · 地区不符，已跳过", "Google 无法确认 · 请求超时", "Google SG · 在线验证通过"])
     }
 
     private static func testExitInspectorController() async throws {
@@ -314,6 +333,8 @@ private struct DashboardWindowTests {
         let config = directory.appendingPathComponent("example config.yaml")
         try """
         history: {file: history.json}
+        selection:
+          google_country: {美西优选: US, 亚洲直出: SG, 美国直出: US}
         groups:
           - {name: 亚太优选, mode: selector}
           - {name: 美西优选, chain: 美西出口}
@@ -361,6 +382,13 @@ private struct DashboardWindowTests {
         for (name, object) in [("history.json", ledger), ("history.json.selections.json", selections as [String: Any])] {
             try JSONSerialization.data(withJSONObject: object).write(to: directory.appendingPathComponent(name), options: .atomic)
         }
+        func watch(_ node: String, _ expected: String, _ actual: String) -> [String: Any] {
+            ["node": node, "expected": expected, "google": ["at": ago(0.25), "status": "observed", "country": actual]]
+        }
+        let regions = ["watches": ["美西优选\0": watch(nodes[2], "US", "US"),
+                                    "美西优选\0美西出口": watch(nodes[2], "US", "CN"),
+                                    "亚洲直出\0": watch(nodes[1], "SG", "SG")]]
+        try JSONSerialization.data(withJSONObject: regions).write(to: directory.appendingPathComponent("history.json.regions.json"))
         try writeDecisionHistory(in: directory, at: now)
         return config
     }
@@ -370,7 +398,7 @@ private struct DashboardWindowTests {
         let decision: [String: Any] = [
             "id": "fixture-switch", "at": ISO8601DateFormatter().string(from: at), "source": "manual",
             "group": "美西优选", "chain": "美西出口", "before": "洛杉矶 · LA 02", "after": "洛杉矶 · LA 01",
-            "action": "switched", "trigger": "manualBench", "nearBestPct": 20, "thresholdMbps": 92.8, "minMbps": 40,
+            "action": "switched", "trigger": "manualBench", "nearBestPct": 20, "thresholdMbps": 92.8, "minMbps": 40, "expectedCountry": "US",
             "latencyMeanMS": 140.0, "latencySamples": 40, "latencyFactor": 1.5, "latencyThresholdMS": 210.0,
             "candidates": [
                 ["node": "洛杉矶 · LA 01", "kind": "bench", "observedAt": sampleAt,
@@ -378,7 +406,7 @@ private struct DashboardWindowTests {
                  "streams": 4, "requestedBytes": 16_777_216, "bytes": 16_777_216, "rank": 1, "preferredBand": true,
                  "strategyAttempts": 42, "strategyFailures": 0, "historyAttempts": 40, "historyFailures": 0,
                  "historySamples": 3, "historyP25Mbps": 90.0, "validationOrder": 1,
-                 "validation": "passed", "selected": true],
+                 "validation": "passed", "selected": true, "google": ["at": sampleAt, "status": "observed", "country": "US"]],
                 ["node": "洛杉矶 · LA 02", "kind": "bench", "mbps": 116.0, "latencyMS": 182, "attempts": 2,
                  "streams": 4, "requestedBytes": 16_777_216, "bytes": 16_777_216, "rank": 2, "preferredBand": true,
                  "strategyAttempts": 42, "strategyFailures": 8, "historyAttempts": 40, "historyFailures": 8,
@@ -542,6 +570,9 @@ private struct DashboardWindowTests {
         controller.section = .selections
         try await settle(dashboard.window)
         precondition(controller.snapshot?.groups.map(\.name) == ["亚太优选", "美西优选", "亚洲直出", "美国直出"])
+        precondition(controller.snapshot?.groups[1].memberGoogle?.observedCountry == "US")
+        precondition(controller.snapshot?.groups[1].finalGoogle?.observedCountry == "CN")
+        precondition(controller.snapshot?.groups[2].memberGoogle?.observedCountry == "SG")
         try await capture(dashboard.window, at: previewDirectory.appendingPathComponent("selections-base.png"))
         try pointerClick(CGPoint(x: 620, y: 535), in: dashboard.window)
         try await settle(dashboard.window)

@@ -9,14 +9,15 @@ import (
 	"time"
 
 	"github.com/lonelygo/mi-guard/internal/config"
+	"github.com/lonelygo/mi-guard/internal/history"
 	"github.com/lonelygo/mi-guard/internal/model"
 	"github.com/lonelygo/mi-guard/internal/probe"
 )
 
 var ErrManualOverride = errors.New("proxy selection changed outside mihomo-guard")
 
-// selectRanked runs under the apply lock. An unsuccessful trial rolls back
-// only while the selector still holds the last value written by this call.
+// Legacy groups hold apply for the trial. Protected groups prepare each
+// candidate in isolation and take apply only for a verified commit.
 func (r *Runner) selectRanked(
 	ctx context.Context,
 	group config.Group,
@@ -24,11 +25,15 @@ func (r *Runner) selectRanked(
 	ranked []model.Sample,
 	beforeFirstWrite func() error,
 	recordValidation func(string, string, bool),
+	event *history.Decision,
 ) (chosen model.Sample, reason string, err error) {
 	original := current.Now
+	if group.GoogleCountry != "" && event == nil {
+		return chosen, "", errors.New("protected selectors require an independent decision")
+	}
 	owned := original
 	defer func() {
-		if err != nil && owned != original {
+		if group.GoogleCountry == "" && err != nil && owned != original {
 			err = errors.Join(err, r.rollbackSelection(group, original, owned))
 		}
 	}()
@@ -41,7 +46,7 @@ func (r *Runner) selectRanked(
 	}
 	// A false result with no error means the controller rejected this
 	// candidate and a fresh read confirmed our previous selection.
-	move := func(node string) (bool, error) {
+	move := func(node string, permit *countryPermit) (bool, error) {
 		if beforeFirstWrite != nil {
 			if err := beforeFirstWrite(); err != nil {
 				return false, err
@@ -61,6 +66,17 @@ func (r *Runner) selectRanked(
 		}
 		if latest.Type != "Selector" || latest.Now != owned || !contains(latest.All, node) {
 			return false, fmt.Errorf("%w: %s is now %s (%s), expected %s with member %s", ErrManualOverride, model.QuoteName(group.Name), model.QuoteName(latest.Now), latest.Type, model.QuoteName(owned), model.QuoteName(node))
+		}
+		if group.GoogleCountry != "" {
+			if permit == nil || permit.member.Name != node {
+				return false, ErrExitChanged
+			}
+			if err := r.validateCountryTarget(ctx, group, current, permit.member); err != nil {
+				return false, err
+			}
+			if !countryPermits(permit.google, group.GoogleCountry, time.Now()) {
+				return false, ErrExitChanged
+			}
 		}
 		if selectErr := r.Core.Select(ctx, group.Name, node); selectErr != nil {
 			observed, readErr := r.readSelectionAfterUncertainWrite(group.Name)
@@ -117,7 +133,7 @@ func (r *Runner) selectRanked(
 			record(node, "proxyReadFailed", true)
 			continue
 		}
-		if !physical(candidate) || candidate.Dialer != "" && candidate.Dialer == r.Cfg.Mihomo.TestGroup {
+		if !physical(candidate) || candidate.Dialer != "" && (group.GoogleCountry != "" || candidate.Dialer == r.Cfg.Mihomo.TestGroup) {
 			failures = append(failures, fmt.Sprintf("%s is not a physical proxy eligible for selection", node))
 			record(node, "notPhysical", true)
 			continue
@@ -129,8 +145,56 @@ func (r *Runner) selectRanked(
 				continue
 			}
 		}
+		if group.GoogleCountry != "" {
+			proof, err := r.candidateCountry(ctx, group, current, candidate, result, event)
+			if err != nil {
+				record(node, "countryUnknown", true)
+				return chosen, "", err
+			}
+			if proof.Status != history.GoogleRegionObserved {
+				record(node, "countryUnknown", true)
+				if proof.Reason == "rate_limited" || proof.Reason == "budget" {
+					break
+				}
+				continue
+			}
+			if proof.Country != group.GoogleCountry {
+				record(node, "countryMismatch", true)
+				continue
+			}
+			err = withSelectorLock(ctx, "apply", func() (commitErr error) {
+				defer func() {
+					if commitErr != nil && owned != original {
+						commitErr = errors.Join(commitErr, r.rollbackSelection(group, original, owned))
+					}
+				}()
+				if node != original {
+					applied, err := move(node, &countryPermit{candidate, proof})
+					if err != nil {
+						return err
+					}
+					if !applied {
+						return errors.New("controller rejected verified target")
+					}
+				} else if err := r.validateCountryTarget(ctx, group, current, candidate); err != nil {
+					return err
+				} else if !countryPermits(proof, group.GoogleCountry, time.Now()) {
+					return ErrExitChanged
+				}
+				if _, err := r.Core.Delay(ctx, group.ProbeTarget(), r.Cfg.Speed.LivenessURL, r.Cfg.Schedule.HeartbeatTimeout); err != nil {
+					return fmt.Errorf("verify selected path: %w", err)
+				}
+				return r.verifySelection(ctx, group, node)
+			})
+			if err != nil {
+				record(node, "selectionFailed", true)
+				return chosen, "", err
+			}
+			record(node, "passed", true)
+			return result, "Google 地区校验通过 · " + proof.Country, nil
+		}
 		if owned != node {
-			applied, err := move(node)
+			applied, err := move(node, nil)
 			if err != nil {
 				record(node, "selectionFailed", true)
 				return chosen, "", err
@@ -181,9 +245,15 @@ func (r *Runner) selectRanked(
 		return result, "", nil
 	}
 
+	if group.GoogleCountry != "" {
+		if err := r.verifySelection(ctx, group, original); err != nil {
+			return chosen, "", err
+		}
+		return chosen, countrySummary(*event), ErrCountryBlocked
+	}
 	if !group.StrictGeo && firstLive.Node != "" {
 		if owned != firstLive.Node {
-			applied, err := move(firstLive.Node)
+			applied, err := move(firstLive.Node, nil)
 			if err != nil {
 				record(firstLive.Node, "selectionFailed", true)
 				return chosen, "", err
@@ -339,9 +409,11 @@ func (r *Runner) notifySwitch(group config.Group, oldNode string, result model.S
 		reason = "持续降速确认"
 	case "hardFailure":
 		reason = "链路故障恢复"
+	case "countryRecovery":
+		reason = "地区异常恢复"
 	}
 	body := fmt.Sprintf("%s：%s → %s，%s 验证通过", reason, oldNode, result.Node, group.ProbeTarget())
-	if result.Mbps > 0 && trigger != "hardFailure" {
+	if result.Mbps > 0 && trigger != "hardFailure" && trigger != "countryRecovery" {
 		body += fmt.Sprintf("，实测 %.1f Mbps", result.Mbps)
 	}
 	if detail != "" {

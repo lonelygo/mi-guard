@@ -105,6 +105,9 @@ def main() -> int:
         build_dir = scratch / "build"
         relative_build_dir = build_dir.relative_to(repo)
         package_root = scratch / root_name
+        # System Python can export a Command Line Tools SDK to the nested
+        # make even when xcrun selects Xcode's compiler and SwiftUI plugins.
+        sdk = output("xcrun", "--sdk", "macosx", "--show-sdk-path", cwd=repo).strip()
         subprocess.run(
             [
                 "make",
@@ -115,6 +118,7 @@ def main() -> int:
                 f"MACOSX_DEPLOYMENT_TARGET={args.deployment_target}",
             ],
             cwd=repo,
+            env={**os.environ, "SDKROOT": sdk},
             check=True,
         )
 
