@@ -16,6 +16,7 @@ final class DashboardController: ObservableObject {
     @Published private(set) var appearanceChoice: FlightAppearanceChoice
 
     let readerURL: URL
+    let scores = ExitScoreController()
     let exitInspector: ExitInspectorController
     private let preferences: UserDefaults
     private let notificationInbox: NotificationInboxStore
@@ -65,6 +66,7 @@ final class DashboardController: ObservableObject {
         if source != configURL {
             stop()
             exitInspector.reset()
+            scores.reset()
             snapshot = nil
             problem = nil
             configURL = source
@@ -74,6 +76,7 @@ final class DashboardController: ObservableObject {
     }
 
     func refresh() {
+        if section == .scores { scores.open(ExitProbeSource(readerURL: readerURL, configURL: configURL)) }
         guard !loading else { return }
         let task = Process()
         let pipe = Pipe()

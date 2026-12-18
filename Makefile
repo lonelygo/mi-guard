@@ -37,6 +37,8 @@ test-macos-notify:
 test-macos-dashboard: cli
 	xcrun swiftc -warnings-as-errors $(SWIFT_FLAGS) deploy/macos/DashboardData.swift tests/dashboard_data.swift -o "$(BUILD_DIR)/dashboard-data-tests"
 	"$(BUILD_DIR)/dashboard-data-tests"
+	xcrun swiftc -warnings-as-errors $(SWIFT_FLAGS) deploy/macos/DashboardData.swift deploy/macos/ExitScoreData.swift tests/exit_score.swift -o "$(BUILD_DIR)/exit-score-tests"
+	"$(BUILD_DIR)/exit-score-tests" "$(abspath $(BUILD_DIR)/mihomo-guard)"
 	xcrun swiftc -warnings-as-errors $(SWIFT_FLAGS) deploy/macos/DashboardData.swift deploy/macos/DashboardMetrics.swift tests/dashboard_metrics.swift -o "$(BUILD_DIR)/dashboard-metrics-tests"
 	"$(BUILD_DIR)/dashboard-metrics-tests"
 	xcrun swiftc -warnings-as-errors $(SWIFT_FLAGS) $(DASHBOARD_SWIFT) tests/srgb_snapshot.swift tests/dashboard_window.swift -o "$(BUILD_DIR)/dashboard-window-tests"

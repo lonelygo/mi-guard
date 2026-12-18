@@ -54,16 +54,8 @@ func (r *Runner) Managed(name string) (config.Group, bool) {
 	}
 	return config.Group{}, false
 }
-func physical(p model.Proxy) bool {
-	if p.All != nil || p.Name == "" {
-		return false
-	}
-	switch p.Type {
-	case "Ambiguous", "Direct", "Reject", "RejectDrop", "Pass", "Compatible", "Dns", "DNS", "Selector", "URLTest", "Fallback", "LoadBalance", "Relay":
-		return false
-	}
-	return true
-}
+
+func physical(p model.Proxy) bool { return p.Physical() }
 
 // Candidates returns controller names after provider overrides. Only direct
 // physical members can be applied to a managed production selector.

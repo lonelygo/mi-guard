@@ -332,6 +332,7 @@ private struct DashboardWindowTests {
     private static func writeExample(in directory: URL) throws -> URL {
         let config = directory.appendingPathComponent("example config.yaml")
         try """
+        mihomo: {controller: "http://127.0.0.1:1", config_path: missing.yaml, test_group: bench}
         history: {file: history.json}
         selection:
           google_country: {美西优选: US, 亚洲直出: SG, 美国直出: US}
@@ -596,7 +597,10 @@ private struct DashboardWindowTests {
 
         try pointerClick(CGPoint(x: 620, y: 535), in: dashboard.window)
         try await settle(dashboard.window)
-        try pointerClick(CGPoint(x: 620, y: 364), in: dashboard.window)
+        // The three Google status lines in this fixture put the inspector
+        // below the four selector rows, 414 pt from the top of the content.
+        let inspectorY = dashboard.window.contentView!.bounds.height - 414
+        try pointerClick(CGPoint(x: 620, y: inspectorY), in: dashboard.window)
         try await Task.sleep(nanoseconds: 30_000_000)
         precondition(egressLoader.inventorySources.last == requestedExit.source)
         egressLoader.completeInventory(.success(ExitProbeInventory(groups: [
@@ -733,6 +737,18 @@ private struct DashboardWindowTests {
         }
 
         try pointerClick(CGPoint(x: rows[3].midX, y: rows[3].midY), in: window)
+        try await settle(window)
+        precondition(controller.section == .scores)
+        for _ in 0..<100 where controller.scores.loading {
+            try await Task.sleep(nanoseconds: 40_000_000)
+        }
+        let board = try require(controller.scores.board, "scoreboard failed to open")
+        let front = board.groups.first { $0.name == "美西优选" && $0.path == "front" }
+        let final = board.groups.first { $0.name == "美西优选" && $0.path == "final" }
+        precondition(front?.nodes.first { $0.name == "洛杉矶 · LA 01" }?.matched == 2)
+        precondition(final?.addresses.isEmpty == true && final?.nodes.first?.mismatched == 1)
+        precondition(final?.nodes.first?.latest?.google == "CN" && final?.nodes.first?.matched == 0)
+        try pointerClick(CGPoint(x: rows[4].midX, y: rows[4].midY), in: window)
         try await settle(window)
         precondition(controller.section == .notifications)
         try pointerClick(CGPoint(x: rows[0].midX, y: rows[0].midY), in: window)

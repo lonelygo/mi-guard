@@ -66,7 +66,7 @@ func (r *Runner) candidateCountry(ctx context.Context, group config.Group, curre
 		sample.ProxyType != "" && sample.ProxyType != member.Type {
 		return nil, ErrExitChanged
 	}
-	observation, err := r.observeCountry(ctx, group, current.Now, member.Name, false)
+	observation, err := r.inspectCountry(ctx, group, current.Now, member.Name, false, history.ScoreCandidate)
 	if err != nil {
 		if ctx.Err() != nil || errors.Is(err, ErrExitRestore) || errors.Is(err, ErrExitChanged) ||
 			errors.Is(err, ErrExitPersistence) || errors.Is(err, ErrExitConfiguration) {
@@ -84,6 +84,10 @@ func (r *Runner) candidateCountry(ctx context.Context, group config.Group, curre
 // Google is the sole source of country eligibility. Trace enriches the
 // observation with the public IP only when that separate request succeeds.
 func (r *Runner) observeCountry(ctx context.Context, group config.Group, current, node string, final bool) (history.ExitObservation, error) {
+	return r.inspectCountry(ctx, group, current, node, final, history.ScoreCurrent)
+}
+
+func (r *Runner) inspectCountry(ctx context.Context, group config.Group, current, node string, final bool, source string) (history.ExitObservation, error) {
 	target := ExitTarget{Group: group.Name, Current: current}
 	if final {
 		if group.Chain == "" || node != current {
@@ -134,11 +138,21 @@ func (r *Runner) observeCountry(ctx context.Context, group config.Group, current
 		return history.ExitObservation{}, err
 	}
 	if observation.IP != "" {
-		if err := r.Store.RecordExit(ctx, observation); err != nil {
+		if err := r.Store.RecordExitFrom(ctx, observation, source); err != nil {
 			if errors.Is(err, history.ErrGoogleRegionSuperseded) {
 				return history.ExitObservation{}, ErrExitChanged
 			}
+			if source == history.ScoreSurvey {
+				return history.ExitObservation{}, errors.Join(ErrExitPersistence, err)
+			}
 			r.logWarn("record country and IP observation failed", "group", group.Name, "node", node, "error", err)
+		}
+	} else if observation.Google != nil {
+		if err := r.Store.RecordRegionOnly(ctx, group.Name, target.Chain, node, source, *observation.Google); err != nil {
+			if source == history.ScoreSurvey {
+				return history.ExitObservation{}, errors.Join(ErrExitPersistence, err)
+			}
+			r.logWarn("record country without IP failed", "group", group.Name, "error", err)
 		}
 	}
 	return observation, nil

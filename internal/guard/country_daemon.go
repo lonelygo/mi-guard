@@ -138,6 +138,11 @@ func (d *daemonRuntime) checkCurrentCountry(ctx context.Context, group config.Gr
 		observation.Google = unknownCountry("route")
 	}
 	google := observation.Google
+	if err != nil || observation.Group == "" {
+		if e := r.Store.RecordRegionOnly(ctx, group.Name, chain, node, history.ScoreCurrent, *google); e != nil {
+			r.logWarn("record unconfirmed country failed", "group", group.Name, "error", e)
+		}
+	}
 	r.saveCountryWatch(ctx, group, node, chain, google, time.Time{})
 	if google.Status == history.GoogleRegionObserved && google.Country == group.GoogleCountry {
 		w.schedule(r.Cfg.Schedule, "", time.Now())

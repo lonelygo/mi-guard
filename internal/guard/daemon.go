@@ -130,6 +130,11 @@ func (d *daemonRuntime) heartbeat(ctx context.Context, group config.Group) error
 		d.runner.logWarn("record heartbeat failed", "group", group.Name, "error", recordErr)
 	}
 
+	if d.currentIs(group.Name, proxy.Now) {
+		if err := d.runner.Store.RecordPulse(ctx, group.Name, group.Chain, sample); err != nil {
+			d.runner.logWarn("record heartbeat score failed", "group", group.Name, "error", err)
+		}
+	}
 	if delayErr == nil {
 		d.setHeartFailures(group.Name, 0)
 		return nil
@@ -254,6 +259,9 @@ func (d *daemonRuntime) runFullScan(ctx context.Context, groups []config.Group) 
 			started = true
 		}
 		fresh, downloads, err := d.sweepGroup(ctx, group, candidates, round)
+		if scoreErr := d.runner.Store.RecordSweeps(ctx, group.Name, fresh); scoreErr != nil {
+			d.runner.logWarn("record sweep scores failed", "group", group.Name, "error", scoreErr)
+		}
 		attempted += len(downloads)
 		for _, sample := range downloads {
 			measuredBytes += sample.Bytes
@@ -531,7 +539,7 @@ func (d *daemonRuntime) maybeGeoCheck(ctx context.Context, group config.Group, c
 				Group: group.Name, Chain: identity.chain, Node: current, At: time.Now().UTC(),
 				IP: result.IP, Country: result.Loc, Colo: result.Colo, Warp: result.Warp,
 			}
-			if err := d.runner.Store.RecordExit(ctx, observation); err != nil {
+			if err := d.runner.Store.RecordExitFrom(ctx, observation, history.ScoreCurrent); err != nil {
 				d.runner.logWarn("record exit observation failed", "group", group.Name, "error", err)
 			}
 		}

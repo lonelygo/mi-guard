@@ -45,7 +45,7 @@ enum HelperMode: Equatable {
 }
 
 enum DashboardSection: String, CaseIterable {
-    case overview, nodes, selections, notifications, flights
+    case overview, nodes, selections, scores, notifications, flights
 }
 
 struct DashboardDestination: Equatable {

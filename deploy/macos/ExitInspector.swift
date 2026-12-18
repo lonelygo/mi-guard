@@ -82,7 +82,7 @@ final class ExitProbeSubprocessLoader: ExitProbeLoading {
                    decode: ExitObservation.self, completion: completion)
     }
 
-    private func launch<Value: Decodable>(executable: URL, arguments: [String], decode: Value.Type,
+    func launch<Value: Decodable>(executable: URL, arguments: [String], decode: Value.Type,
                                           completion: @escaping (Result<Value, Error>) -> Void) throws
         -> ExitProbeCancellable {
         let process = Process()

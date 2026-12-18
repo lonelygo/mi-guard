@@ -28,6 +28,19 @@ type Proxy struct {
 	Dialer   string   `json:"dialer-proxy"`
 }
 
+// Physical reports whether a controller entry is a concrete proxy rather
+// than a selector or a built-in action. A dialer can still make it indirect.
+func (p Proxy) Physical() bool {
+	if p.All != nil || p.Name == "" {
+		return false
+	}
+	switch p.Type {
+	case "Ambiguous", "Direct", "Reject", "RejectDrop", "Pass", "Compatible", "Dns", "DNS", "Selector", "URLTest", "Fallback", "LoadBalance", "Relay":
+		return false
+	}
+	return true
+}
+
 const MaxDownloadStreams = 8
 
 // DownloadProfile describes the requested test, even when a time limit or

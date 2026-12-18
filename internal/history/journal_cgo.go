@@ -88,6 +88,10 @@ const analyticsSchema = "CREATE TABLE IF NOT EXISTS decisions (id TEXT PRIMARY K
 	"PRAGMA user_version = 1;"
 
 func (s *Store) RecordExit(ctx context.Context, observation ExitObservation) error {
+	return s.RecordExitFrom(ctx, observation, ScoreManual)
+}
+
+func (s *Store) RecordExitFrom(ctx context.Context, observation ExitObservation, source string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -104,6 +108,9 @@ func (s *Store) RecordExit(ctx context.Context, observation ExitObservation) err
 		// This additive table deliberately keeps user_version at 1. An older
 		// daemon can continue using decisions and route buckets in the same DB.
 		if err := execSQL(db, exitObservationSchema+googleRegionObservationSchema); err != nil {
+			return err
+		}
+		if err := ensureScores(ctx, db, s.now()); err != nil {
 			return err
 		}
 		query := "INSERT INTO exit_observations(group_name, chain, node, at_ns, ip, country, colo, warp) " +
@@ -124,9 +131,11 @@ func (s *Store) RecordExit(ctx context.Context, observation ExitObservation) err
 			return err
 		}
 		if observation.Google != nil {
-			return recordGoogleRegionObservation(db, observation)
+			if err := recordGoogleRegionObservation(db, observation); err != nil {
+				return err
+			}
 		}
-		return nil
+		return insertScore(db, scoreExit(observation, source), s.now())
 	})
 }
 
@@ -183,6 +192,10 @@ func (s *Store) LatestExits(ctx context.Context) ([]ExitObservation, error) {
 		return nil, err
 	}
 	defer C.sqlite3_close(db)
+	return readLatestExits(ctx, db)
+}
+
+func readLatestExits(ctx context.Context, db *C.sqlite3) ([]ExitObservation, error) {
 	hasTable, err := analyticsTableExists(db, "exit_observations")
 	if err != nil || !hasTable {
 		return nil, err

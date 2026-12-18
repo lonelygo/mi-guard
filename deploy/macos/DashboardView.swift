@@ -36,6 +36,7 @@ private extension DashboardSection {
         case .nodes: return "节点分析"
         case .selections: return "线路选用"
         case .flights: return "飞行地图"
+        case .scores: return "出口记分板"
         case .notifications: return "通知记录"
         }
     }
@@ -46,6 +47,7 @@ private extension DashboardSection {
         case .nodes: return "waveform.path.ecg"
         case .selections: return "arrow.triangle.branch"
         case .flights: return "map"
+        case .scores: return "list.number"
         case .notifications: return "bell"
         }
     }
@@ -132,6 +134,9 @@ struct DashboardView: View {
             Divider()
             if controller.section == .flights {
                 FlightPanel(reader: controller.readerURL, configURL: controller.configURL)
+                    .id(controller.configURL)
+            } else if controller.section == .scores {
+                ExitScoreView(controller: controller.scores, source: ExitProbeSource(readerURL: controller.readerURL, configURL: controller.configURL))
                     .id(controller.configURL)
             } else if controller.section == .notifications {
                 NotificationInboxView(controller: controller)
@@ -325,7 +330,7 @@ private struct DashboardPage: View {
                                 ExitInspectorCard(controller: exitInspector, source: exitSource, refresh: refresh)
                             }
                             if requestedDecisionID == nil { decisionPanel(snapshot) }
-                        case .flights, .notifications:
+                        case .flights, .notifications, .scores:
                             EmptyView()
                         }
                     } else if problem == nil {
@@ -349,6 +354,7 @@ private struct DashboardPage: View {
         case .nodes: return "\(history.routes.count) 条测速路径 · \(history.sampleCount) 条历史记录"
         case .selections: return "选用时长截至各策略组的末次观测"
         case .flights: return "Mihomo 内核路由的实时与历史流向"
+        case .scores: return "出口记分板"
         case .notifications: return "通知记录"
         }
     }

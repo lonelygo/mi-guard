@@ -43,3 +43,14 @@ func (s *Store) LatestExits(context.Context) ([]ExitObservation, error) {
 	}
 	return nil, ErrAnalyticsUnavailable
 }
+
+func (s *Store) RecordExitFrom(context.Context, ExitObservation, string) error {
+	return ErrAnalyticsUnavailable
+}
+func (s *Store) saveScores(context.Context, []ScoreEvent) error { return ErrAnalyticsUnavailable }
+func (s *Store) addPulse(context.Context, time.Time, ScorePulse) error {
+	return ErrAnalyticsUnavailable
+}
+func (s *Store) Scores(context.Context, time.Time, time.Time) (ScoreHistory, error) {
+	return ScoreHistory{}, ErrAnalyticsUnavailable
+}

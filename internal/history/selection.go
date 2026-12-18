@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"time"
 )
 
@@ -55,6 +56,7 @@ func (s *Store) RecordSelection(ctx context.Context, group, node string, at time
 	}
 	at = at.UTC()
 	var result SelectionTenure
+	var change *ScoreEvent
 	err := s.WithLock(ctx, "state", func() error {
 		selections, err := s.readSelections()
 		if err != nil {
@@ -63,6 +65,13 @@ func (s *Store) RecordSelection(ctx context.Context, group, node string, at time
 		current := selections[group]
 		confirmedAt := current.GuardSelected && current.Since.Equal(at)
 		if current.Node == "" || at.After(current.LastSeen) || at.Equal(current.LastSeen) && switched && !confirmedAt {
+			if current.Node != "" && current.Node != node && validScoreRoute(group, "", node) && validScoreRoute(group, "", current.Node) {
+				source := "observed"
+				if switched {
+					source = "guard"
+				}
+				change = &ScoreEvent{At: at, Kind: ScoreSwitch, Group: group, Node: node, Before: current.Node, Source: source}
+			}
 			if switched || current.Node != node {
 				current.Node = node
 				current.Since = at
@@ -86,5 +95,11 @@ func (s *Store) RecordSelection(ctx context.Context, group, node string, at time
 		result = current
 		return nil
 	})
+	if err == nil && change != nil {
+		// The .selections file remains authoritative even without SQLite.
+		if e := s.saveScores(ctx, []ScoreEvent{*change}); e != nil && !errors.Is(e, ErrAnalyticsUnavailable) {
+			slog.Warn("record exit change history failed", "error", e)
+		}
+	}
 	return result, err
 }

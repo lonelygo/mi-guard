@@ -38,6 +38,7 @@ const usage = `mihomo-guard <command> [-c guard.yaml]
   check         Verify wiring and show live availability, current member, latency, bandwidth and tenure
   status        Show current groups and accounted usage (--probe for fresh checks)
   history       Print recorded usage, samples, selections and decisions (--decision ID for one event)
+  scoreboard    Read exit and node scores as JSON or --csv (--days 1..93). --survey -g GROUP checks a direct group
   egress        Observe the public exit IP for a group or node (--list for available routes)
   map-context   Print read-only map routing, managed-route evidence and decision history as JSON
   map-action    Preview or execute an exact map action as JSON/NDJSON
@@ -163,6 +164,7 @@ func run(ctx context.Context, args []string) error {
 	var watch, connections bool
 	var decisionID string
 	var exits egressOptions
+	var scores scoreOptions
 	var mapRange, mapGroup string
 	var mapAction mapActionOptions
 	switch cmd {
@@ -184,6 +186,12 @@ func run(ctx context.Context, args []string) error {
 		fs.BoolVar(&connections, "connections", false, "include live destinations, connection counters and per-hop usage; --watch samples every second")
 	case "history":
 		fs.StringVar(&decisionID, "decision", "", "include a specific recorded decision by ID")
+	case "scoreboard":
+		fs.IntVar(&scores.days, "days", 7, "rolling window in days, 1 to 93")
+		fs.StringVar(&scores.group, "g", "", "exact managed selector name")
+		fs.StringVar(&scores.group, "group", "", "exact managed selector name")
+		fs.BoolVar(&scores.csv, "csv", false, "export a node summary as CSV instead of JSON")
+		fs.BoolVar(&scores.survey, "survey", false, "check the selected direct group via isolated probes (uses quota; does not change production)")
 	case "egress":
 		fs.BoolVar(&exits.list, "list", false, "list live groups and observable nodes without contacting the trace endpoint")
 		fs.BoolVar(&exits.googleCountry, "google-country", false, "also observe the anonymous Google Terms country on the currently selected exit")
@@ -223,6 +231,9 @@ func run(ctx context.Context, args []string) error {
 	}
 	if cmd == "history" {
 		return writeDashboardHistoryForDecision(os.Stdout, path, decisionID)
+	}
+	if cmd == "scoreboard" {
+		return writeScoreboard(ctx, os.Stdout, path, scores, time.Now())
 	}
 	if cmd == "egress" {
 		return writeEgress(ctx, os.Stdout, path, exits)
