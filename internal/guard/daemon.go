@@ -950,10 +950,3 @@ func minDuration(left, right time.Duration) time.Duration {
 	}
 	return right
 }
-
-func max(a, b int) int {
-	if a > b {
-		return a
-	}
-	return b
-}

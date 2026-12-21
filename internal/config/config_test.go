@@ -56,6 +56,31 @@ func TestInitAndDefaults(t *testing.T) {
 	}
 }
 
+func TestMonthlyBudgetPolicy(t *testing.T) {
+	for _, tc := range []struct {
+		settings       string
+		budget         int64
+		allow, invalid bool
+	}{
+		{"", 20 << 30, false, false},
+		{"monthly_bytes: 6442450944", 6 << 30, false, false},
+		{"monthly_bytes: 512, allow_over_budget: true", 512, true, false},
+		{"allow_over_budget: false", 20 << 30, false, false},
+		{"monthly_bytes: 0, allow_over_budget: true", 0, false, true},
+		{"allow_over_budget: maybe", 0, false, true},
+		{"allow_over_buget: true", 0, false, true},
+	} {
+		path := filepath.Join(t.TempDir(), "guard.yaml")
+		if err := os.WriteFile(path, []byte("speedtest: {"+tc.settings+"}"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := LoadGuard(path)
+		if (err != nil) != tc.invalid || err == nil && (cfg.Speed.MonthlyBytes != tc.budget || cfg.Speed.AllowOverBudget != tc.allow) {
+			t.Errorf("settings %q: budget=%d allow=%v err=%v", tc.settings, cfg.Speed.MonthlyBytes, cfg.Speed.AllowOverBudget, err)
+		}
+	}
+}
+
 func TestManualStreamConfigUpgrade(t *testing.T) {
 	for _, tc := range []struct {
 		settings string

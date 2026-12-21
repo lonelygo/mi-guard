@@ -340,7 +340,11 @@ func status(ctx context.Context, r *guard.Runner, live bool) error {
 	if err != nil {
 		return err
 	}
-	fmt.Printf("Mihomo %s | budget %d / %d bytes | %d bandwidth samples\n", v, s.UsedBytes, r.Cfg.Speed.MonthlyBytes, len(s.Samples))
+	policy := "hard limit"
+	if r.Cfg.Speed.AllowOverBudget {
+		policy = "overage allowed"
+	}
+	fmt.Printf("Mihomo %s | budget %d / %d bytes (%s) | %d bandwidth samples\n", v, s.UsedBytes, r.Cfg.Speed.MonthlyBytes, policy, len(s.Samples))
 	out := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
 	fmt.Fprintln(out, "GROUP\tCURRENT\tMEMBERS\tPROBE")
 	for _, g := range r.Cfg.Groups {

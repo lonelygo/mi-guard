@@ -391,10 +391,22 @@ private struct BudgetSummary: View {
         let settled = DashboardFormat.settled(used: snapshot.usedBytes, pending: snapshot.pendingBytes)
         HStack(alignment: .top, spacing: 15) {
             VStack(alignment: .leading, spacing: 6) {
-                metricLabel("账期额度占用", "gauge")
+                HStack(spacing: 6) {
+                    metricLabel("账期额度占用", "gauge")
+                    Spacer(minLength: 0)
+                    Text(verbatim: snapshot.budgetPolicyLabel)
+                        .font(.caption.weight(.medium))
+                        .foregroundColor(snapshot.allowOverBudget == true || snapshot.usedBytes >= snapshot.budgetBytes ? .orange : .secondary)
+                }
                 HStack(alignment: .firstTextBaseline, spacing: 5) {
                     Text(verbatim: DashboardFormat.bytes(snapshot.usedBytes)).font(.system(size: 21, weight: .semibold))
                     Text(verbatim: "/ \(DashboardFormat.bytes(snapshot.budgetBytes))").font(.callout).flightSecondaryText()
+                    Spacer(minLength: 0)
+                    if snapshot.overageBytes > 0 {
+                        Text(verbatim: "超出 \(DashboardFormat.bytes(snapshot.overageBytes))").font(.caption).foregroundColor(.orange)
+                    } else {
+                        Text(verbatim: "剩余 \(DashboardFormat.bytes(snapshot.budgetBytes - snapshot.usedBytes))").font(.caption).flightSecondaryText()
+                    }
                 }.lineLimit(1).minimumScaleFactor(0.8)
                 GeometryReader { geometry in
                     let cap = Double(max(1, snapshot.budgetBytes))
@@ -410,9 +422,9 @@ private struct BudgetSummary: View {
                     .font(.caption).flightSecondaryText()
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .help("额度 \(snapshot.budgetBytes) B，占用 \(snapshot.usedBytes) B，其中已结算 \(settled) B，待结算 \(snapshot.pendingBytes) B。")
+            .help("\(snapshot.budgetPolicyLabel) · 额度 \(snapshot.budgetBytes) B，占用 \(snapshot.usedBytes) B，其中已结算 \(settled) B，待结算 \(snapshot.pendingBytes) B。测速和 Google 地区校验按请求上限预留，按实际用量结算。")
             .accessibilityElement(children: .ignore).accessibilityLabel("本账期测速预算")
-            .accessibilityValue("额度 \(snapshot.budgetBytes) 字节，占用 \(snapshot.usedBytes) 字节，其中已结算 \(settled) 字节，待结算 \(snapshot.pendingBytes) 字节")
+            .accessibilityValue("\(snapshot.budgetPolicyLabel)，额度 \(snapshot.budgetBytes) 字节，占用 \(snapshot.usedBytes) 字节，其中已结算 \(settled) 字节，待结算 \(snapshot.pendingBytes) 字节")
             Divider()
             HStack(alignment: .top, spacing: 14) {
                 VStack(alignment: .leading, spacing: 6) {
@@ -423,7 +435,8 @@ private struct BudgetSummary: View {
                 .frame(maxWidth: .infinity, alignment: .leading).help("同一提供方的同名节点只计一次")
                 Divider()
                 VStack(alignment: .leading, spacing: 6) {
-                    metricLabel("上次完整扫描", "clock.arrow.circlepath")
+                    metricLabel("上次发起全扫", "clock.arrow.circlepath")
+                        .help("记录完整扫描的发起时间。额度不足时也会记录，实际测速结果见历史吞吐量。")
                     if let date = snapshot.lastSweep {
                         Text(verbatim: DashboardFormat.clock.string(from: date)).font(.system(size: 21, weight: .semibold)).monospacedDigit()
                         Text(verbatim: "\(DashboardFormat.date.string(from: date)) 开始").font(.caption).flightSecondaryText()

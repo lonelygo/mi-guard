@@ -238,6 +238,54 @@ func TestMapActionRejectsInsufficientQuotaBeforeProbe(t *testing.T) {
 	}
 }
 
+func TestMapActionOverBudgetKeepsActualBalance(t *testing.T) {
+	_, server := newCommandController(t)
+	path := writeMapActionFixture(t, server.URL, "", 128)
+	previous := readMapActionPlan(t, path, "warp")
+	contents, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	enabled := strings.Replace(string(contents), "speedtest:", "speedtest:\n  allow_over_budget: true", 1)
+	if err := os.WriteFile(path, []byte(enabled), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.LoadGuard(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	store := history.New(cfg.History.File, cfg.History.SamplesPerNode, cfg.Speed.BillingDay)
+	res, err := store.Reserve(ctx, 200, 200)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Discard(ctx, res, 200); err != nil {
+		t.Fatal(err)
+	}
+	plan := readMapActionPlan(t, path, "warp")
+	if !plan.AllowOverBudget || plan.RemainingBytes == nil || *plan.RemainingBytes != 0 || plan.Token == previous.Token {
+		t.Fatalf("expected fresh policy with zero remaining: %+v", plan)
+	}
+	var stdout bytes.Buffer
+	if err := runMapAction(ctx, &stdout, path, mapActionOptions{op: "quick", group: "warp", node: "a", token: plan.Token}); err == nil {
+		t.Fatal("closed test listener unexpectedly produced a successful measurement")
+	}
+	result := lastMapActionResult(t, stdout.Bytes())
+	if result.Error == nil || result.Error.Code != "measurement-failed" || len(result.Samples) != 1 {
+		t.Fatalf("overage should reach the test listener: %+v", result)
+	}
+	stdout.Reset()
+	if err := writeDashboardHistory(&stdout, path); err != nil {
+		t.Fatal(err)
+	}
+	var dashboard DashboardSnapshot
+	if err := json.Unmarshal(stdout.Bytes(), &dashboard); err != nil || !dashboard.AllowOverBudget ||
+		dashboard.BudgetBytes != 128 || dashboard.UsedBytes != 200 || dashboard.PendingBytes != 0 {
+		t.Fatalf("overage dashboard: %+v err=%v", dashboard, err)
+	}
+}
+
 func TestMapActionRejectsStalePreviewWithoutProbeOrWrite(t *testing.T) {
 	fixture, server := newCommandController(t)
 	path := writeMapActionFixture(t, server.URL, "", 64<<20)

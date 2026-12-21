@@ -46,6 +46,31 @@ func TestSurveyKeepsProductionAndAccountingSeparate(t *testing.T) {
 		t.Fatal("survey influenced active checks", watches, err)
 	}
 }
+
+func TestSurveyOverBudgetStillAccountsAndCanReturnToHardLimit(t *testing.T) {
+	ctx := context.Background()
+	f := newCountryFixture(t, "US")
+	f.runner.Cfg.Speed.TraceURL = "https://example.invalid/trace"
+	f.runner.Cfg.Speed.MonthlyBytes = 1
+	f.runner.Cfg.Speed.AllowOverBudget = true
+	f.runner.exitCheck = func(context.Context, string, string, time.Duration, probe.RouteCheck) (probe.ExitResult, error) {
+		return probe.ExitResult{IP: "1.1.1.1", Country: "US", Colo: "IAD"}, nil
+	}
+	f.countries["b"] = ""
+	survey, err := f.runner.Survey(ctx, f.group)
+	if err != nil || survey.Checked != 3 || survey.Unknown != 1 || len(f.production()) != 0 {
+		t.Fatalf("survey=%+v err=%v writes=%v", survey, err, f.writes)
+	}
+	f.runner.Cfg.Speed.AllowOverBudget = false
+	if _, err := f.runner.Survey(ctx, f.group); !errors.Is(err, history.ErrBudget) || len(f.queries) != 3 {
+		t.Fatalf("restored hard limit: queries=%v err=%v", f.queries, err)
+	}
+	snap, err := f.runner.Store.ReadOnlySnapshot()
+	if err != nil || snap.UsedBytes != 217 || snap.PendingBytes != 0 {
+		t.Fatalf("budget after two responses and a timeout: %+v err=%v", snap, err)
+	}
+}
+
 func TestSurveyCannotActOnChainOrSpendPastBudget(t *testing.T) {
 	f := newCountryFixture(t, "SG")
 	ctx := context.Background()

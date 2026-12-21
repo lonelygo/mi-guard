@@ -443,7 +443,7 @@ func (r *Runner) inspectExit(ctx context.Context, target ExitTarget, node, proxy
 
 func (r *Runner) queryGoogleRegion(ctx context.Context, proxyURL string, lookup countryLookup, check probe.RouteCheck) (*history.GoogleRegionObservation, error) {
 	region := history.GoogleRegionObservation{Status: history.GoogleRegionUnknown}
-	reservation, err := r.Store.Reserve(ctx, probe.GoogleCountryReadLimit, r.Cfg.Speed.MonthlyBytes)
+	reservation, err := r.Store.Reserve(ctx, probe.GoogleCountryReadLimit, r.Cfg.Speed.ReservationLimit())
 	if err != nil {
 		if errors.Is(err, history.ErrBudget) {
 			region.At, region.Reason = time.Now().UTC(), "budget"

@@ -238,7 +238,7 @@ func (d *daemonRuntime) recoverCountry(ctx context.Context, group config.Group, 
 	}
 	known, missing := d.candidateHistory(ctx, nodes, past.Samples, time.Now().Add(-r.Cfg.Selection.MaxAge))
 	evidence := withoutNode(known, current)
-	remaining := r.Cfg.Speed.MonthlyBytes - past.UsedBytes
+	remaining := max(0, r.Cfg.Speed.ReservationLimit()-past.UsedBytes)
 	for _, m := range missing {
 		if m.Node == current {
 			continue

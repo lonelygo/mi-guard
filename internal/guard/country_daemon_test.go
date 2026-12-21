@@ -110,8 +110,17 @@ func TestCountryWatcherExhaustionRestartsAndRecovers(t *testing.T) {
 }
 
 func TestProtectedHardRecoveryMeasuresBeforeCountryChecks(t *testing.T) {
+	t.Run("funded", func(t *testing.T) { testProtectedHardRecovery(t, false) })
+	t.Run("over-budget", func(t *testing.T) { testProtectedHardRecovery(t, true) })
+}
+
+func testProtectedHardRecovery(t *testing.T, allow bool) {
 	f := newCountryFixture(t, "SG")
 	d := f.daemon(t)
+	if allow {
+		f.runner.Cfg.Speed.MonthlyBytes = 1
+		f.runner.Cfg.Speed.AllowOverBudget = true
+	}
 	// Cold start, with no reusable data. A failed download must never turn
 	// into a heartbeat-only candidate, even if its Google country would match.
 	f.runner.Store = history.New(t.TempDir()+"/cold.json", 50, 1)

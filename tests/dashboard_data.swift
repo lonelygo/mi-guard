@@ -46,6 +46,12 @@ private enum DashboardDataTests {
         """
         let snapshot = try DashboardSnapshot.decode(Data(wire.utf8))
         precondition(snapshot.budgetBytes == 9_000_000_000 && snapshot.usedBytes - snapshot.pendingBytes == 69)
+        precondition(snapshot.allowOverBudget != true && snapshot.budgetPolicyLabel == "到额即停")
+        let overWire = wire.replacingOccurrences(of: #""budgetBytes":9000000000"#,
+                                                with: #""budgetBytes":80,"allowOverBudget":true"#)
+        let over = try DashboardSnapshot.decode(Data(overWire.utf8))
+        precondition(over.allowOverBudget == true && over.budgetPolicyLabel == "允许超额")
+        precondition(over.usedBytes == 109 && over.budgetBytes == 80 && over.overageBytes == 29)
         precondition(snapshot.cycleEnd.timeIntervalSince(snapshot.cycleStart) == (31 * 24 - 1) * 3600)
         precondition(snapshot.lastSweep?.timeIntervalSince(snapshot.cycleStart) == 0.5)
         precondition(snapshot.egressWarning == "出口历史暂时不可用")

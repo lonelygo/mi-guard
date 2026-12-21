@@ -170,7 +170,7 @@ func (r *Runner) Measure(ctx context.Context, node, kind string, limit int64) (s
 			return fmt.Errorf("%s is not an available member of test selector %s", model.QuoteName(node), model.QuoteName(group))
 		}
 		// A measurement without a full grant must leave the live selector alone.
-		res, err := r.Store.Reserve(ctx, limit, r.Cfg.Speed.MonthlyBytes)
+		res, err := r.Store.Reserve(ctx, limit, r.Cfg.Speed.ReservationLimit())
 		if err != nil {
 			return err
 		}

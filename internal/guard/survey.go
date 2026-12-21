@@ -52,7 +52,7 @@ func (r *Runner) Survey(ctx context.Context, group config.Group) (SurveyResult, 
 		if err != nil {
 			return result, err
 		}
-		if r.Cfg.Speed.MonthlyBytes-ledger.UsedBytes < probe.GoogleCountryReadLimit {
+		if r.Cfg.Speed.ReservationLimit()-ledger.UsedBytes < probe.GoogleCountryReadLimit {
 			return result, history.ErrBudget
 		}
 		o, err := r.inspectCountry(ctx, group, target.Current, node, false, history.ScoreSurvey)

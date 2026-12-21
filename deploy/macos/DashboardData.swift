@@ -15,6 +15,15 @@ struct DashboardSnapshot: Decodable, Sendable {
     let selectedDecision: DecisionRecord?
     let decisionWarning: String?
     var egressWarning: String? = nil
+    // Older helpers always enforced the configured cap.
+    var allowOverBudget: Bool? = nil
+
+    var budgetPolicyLabel: String {
+        if allowOverBudget == true { return "允许超额" }
+        return usedBytes >= budgetBytes ? "已达上限" : "到额即停"
+    }
+
+    var overageBytes: Int64 { max(0, usedBytes - max(0, budgetBytes)) }
 
     var decisionHistory: [DecisionRecord] { decisions ?? [] }
 

@@ -21,6 +21,7 @@ import (
 
 type DashboardSnapshot struct {
 	BudgetBytes      int64              `json:"budgetBytes"`
+	AllowOverBudget  bool               `json:"allowOverBudget,omitempty"`
 	UsedBytes        int64              `json:"usedBytes"` // Includes pending reservations.
 	PendingBytes     int64              `json:"pendingBytes"`
 	CycleStart       time.Time          `json:"cycleStart"`
@@ -90,7 +91,8 @@ func writeDashboardHistoryForDecision(out io.Writer, path, decisionID string) er
 	exits, exitErr := store.LatestExits(exitContext)
 	cancelExits()
 	result := DashboardSnapshot{
-		BudgetBytes: cfg.Speed.MonthlyBytes, UsedBytes: past.UsedBytes, PendingBytes: past.PendingBytes,
+		BudgetBytes: cfg.Speed.MonthlyBytes, AllowOverBudget: cfg.Speed.AllowOverBudget,
+		UsedBytes: past.UsedBytes, PendingBytes: past.PendingBytes,
 		CycleStart: past.CycleStart, CycleEnd: past.CycleStart.AddDate(0, 1, 0),
 		Samples:   make([]LedgerSample, 0, len(past.Samples)),
 		Groups:    dashboardGroups(cfg, past.Selections, exits),

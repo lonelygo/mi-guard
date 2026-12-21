@@ -61,6 +61,7 @@ type mapActionPlan struct {
 	BytesPerStream    int64              `json:"bytesPerStream"`
 	GroupBytes        int64              `json:"groupBytes"`
 	RemainingBytes    *int64             `json:"remainingBytes,omitempty"`
+	AllowOverBudget   bool               `json:"allowOverBudget,omitempty"`
 	GoogleCountry     string             `json:"googleCountry,omitempty"`
 	CountryReserve    int64              `json:"countryReserve,omitempty"`
 	MeasurementNotice string             `json:"measurementNotice,omitempty"`
@@ -179,7 +180,7 @@ func runMapAction(ctx context.Context, out io.Writer, path string, options mapAc
 		if prepared.plan.RemainingBytes == nil {
 			return finish("failed", &mapActionError{Code: "quota-unavailable", Message: "cannot verify the download ledger", Retryable: true})
 		}
-		if cost > *prepared.plan.RemainingBytes {
+		if !prepared.plan.AllowOverBudget && cost > *prepared.plan.RemainingBytes {
 			return finish("failed", &mapActionError{Code: "insufficient-quota", Message: fmt.Sprintf("need %d bytes, %d bytes remain", cost, *prepared.plan.RemainingBytes)})
 		}
 		measurementRunner := mapActionMeasurementRunner(prepared.runner, options.op)
@@ -393,14 +394,12 @@ func prepareMapAction(ctx context.Context, path, query string) (preparedMapActio
 			}
 		}
 	}
+	basePlan.AllowOverBudget = cfg.Speed.AllowOverBudget
 	snapshot, err := store.ReadOnlySnapshot()
 	if err != nil {
 		basePlan.MeasurementNotice = appendMapActionNotice(basePlan.MeasurementNotice, "download ledger is unavailable")
 	} else {
-		remaining := cfg.Speed.MonthlyBytes - snapshot.UsedBytes
-		if remaining < 0 {
-			remaining = 0
-		}
+		remaining := max(0, cfg.Speed.MonthlyBytes-snapshot.UsedBytes)
 		basePlan.RemainingBytes = &remaining
 	}
 	guardBytes, err := os.ReadFile(path)

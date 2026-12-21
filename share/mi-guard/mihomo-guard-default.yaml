@@ -41,7 +41,8 @@ speedtest:
   sweep_bytes: 4194304        # 4 MiB。daemon 完整扫描每节点的响应体上限。
   quick_bytes: 1048576        # 1 MiB。在用节点一次快筛的响应体上限。
   confirm_bytes: 8388608      # 8 MiB。降速确认时每个复测节点的响应体上限。
-  monthly_bytes: 6442450944   # 6 GiB。同一 history.file 下，daemon、bench 和 --source 共用的账期预算。
+  monthly_bytes: 21474836480  # 20 GiB。同一 history.file 下，后台和手动测速、Google 地区查询共用此额度。
+  allow_over_budget: false    # 剩余额度不足时暂停。设为 true 可超额继续，仍按实际用量记账。
   billing_day: 1              # 每月本地日期的第 1 到 28 日。首次建立账本前设定，已有账本会校验起始日。
 # 字节额度均须大于 0。正常结算按实际读取的下载响应体计费，进程意外退出时预留量仍占预算。
 # bench --streams 和 --bytes-per-stream 可覆盖当次手动测速。--bytes 单独指定本次每节点的总额度。

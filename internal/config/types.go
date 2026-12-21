@@ -1,6 +1,9 @@
 package config
 
-import "time"
+import (
+	"math"
+	"time"
+)
 
 const AutoNotificationHelper = "auto"
 
@@ -53,8 +56,19 @@ type Speed struct {
 	QuickBytes          int64         `yaml:"quick_bytes"`
 	ConfirmBytes        int64         `yaml:"confirm_bytes"`
 	MonthlyBytes        int64         `yaml:"monthly_bytes"`
+	AllowOverBudget     bool          `yaml:"allow_over_budget"`
 	BillingDay          int           `yaml:"billing_day"`
 }
+
+// ReservationLimit is the ledger ceiling, not the displayed monthly budget.
+// Even when overage is allowed, reservations must fit in the byte counter.
+func (s Speed) ReservationLimit() int64 {
+	if s.AllowOverBudget && s.MonthlyBytes > 0 {
+		return math.MaxInt64
+	}
+	return s.MonthlyBytes
+}
+
 type Selection struct {
 	SevereDropPct        float64           `yaml:"severe_drop_pct"`
 	NearBestPct          float64           `yaml:"near_best_pct"`

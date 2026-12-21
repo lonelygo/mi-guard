@@ -45,10 +45,6 @@ enum FlightActionBudget {
         let (difference, overflow) = safeCost.subtractingReportingOverflow(safeRemaining)
         return overflow ? Int64.max : difference
     }
-
-    static func permits(cost: Int64, remaining: Int64?) -> Bool {
-        shortfall(cost: cost, remaining: remaining) == 0
-    }
 }
 
 struct FlightActionSelectionState: Equatable {
@@ -189,6 +185,9 @@ struct FlightActionSheet: View {
             actionFact("完整测速方式", value: "\(plan.benchStreams) 流 · 每流 \(FlightActionFormat.bytes(plan.bytesPerStream))")
             actionFact("全组最大预算", value: FlightActionFormat.bytes(plan.groupBytes))
             actionFact("本期剩余额度", value: plan.remainingBytes.map(FlightActionFormat.bytes) ?? "未配置 / 未知")
+            if plan.allowOverBudget {
+                actionFact("超额策略", value: "继续测速和地区校验，按实记账")
+            }
             if let country = plan.googleCountry, let reserve = plan.countryReserve {
                 actionFact("切换前校验", value: "Google \(country) · 预留 \(FlightActionFormat.bytes(reserve))，按实结算")
             }
@@ -217,11 +216,11 @@ struct FlightActionSheet: View {
                 Button("轻量探测") { controller.execute(.quick, node: testNode, source: source) }
                     .disabled(controller.running != nil || !actionCurrent || testNode.isEmpty
                               || !measurementAvailable
-                              || !FlightActionBudget.permits(cost: plan.quickBytes, remaining: plan.remainingBytes))
+                              || !plan.canAfford(plan.quickBytes))
                 Button("完整测速") { controller.execute(.bench, source: source) }
                     .disabled(controller.running != nil || !actionCurrent || plan.nodes.isEmpty
                               || !measurementAvailable
-                              || !FlightActionBudget.permits(cost: plan.groupBytes, remaining: plan.remainingBytes))
+                              || !plan.canAfford(plan.groupBytes))
                 if controller.running != nil, controller.running != .plan {
                     Button("取消") { controller.requestCancellation() }
                         .disabled(controller.cancelling)
@@ -234,7 +233,7 @@ struct FlightActionSheet: View {
             if !quotaKnown {
                 Text("无法读取本期剩余额度，暂时不能测速。")
                     .font(.caption).foregroundColor(.orange).fixedSize(horizontal: false, vertical: true)
-            } else if quickShortfall > 0 || benchShortfall > 0 {
+            } else if !plan.allowOverBudget && (quickShortfall > 0 || benchShortfall > 0) {
                 let rows = [quickShortfall > 0 ? "轻量探测还差 \(FlightActionFormat.bytes(quickShortfall))" : nil,
                             benchShortfall > 0 ? "完整测速还差 \(FlightActionFormat.bytes(benchShortfall))" : nil]
                     .compactMap { $0 }

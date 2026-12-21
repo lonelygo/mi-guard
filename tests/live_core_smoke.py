@@ -942,6 +942,27 @@ def check_bench_profile(
     return state
 
 
+def check_over_budget(guard: Path, config: Path, history: Path, provider: Path) -> None:
+    # The preceding sweep exhausted this shared ledger. Both manual probe
+    # paths must still account real bytes, then respect the original hard cap.
+    enabled = config.with_name("allow-over-budget.yaml")
+    enabled.write_text(config.read_text().replace("speedtest:\n", "speedtest:\n  allow_over_budget: true\n"))
+    start = json.loads(history.read_text())
+    state = check_bench_profile(
+        guard, enabled, history, 2, 32768, "64.0 KiB", "--streams", "2", "--bytes", "65536", previous=start,
+    )
+    output = run_guard(guard, "bench", "-c", str(enabled), "--source", str(provider), "--filter", "Manual",
+                       "--streams", "1", "--bytes", "32768")
+    assert_names(output, "Node Manual")
+    snapshot = json.loads(run_guard(guard, "history", "-c", str(enabled)))
+    assert snapshot["allowOverBudget"] and snapshot["budgetBytes"] == start["used_bytes"]
+    assert snapshot["usedBytes"] == state["used_bytes"] + 32768 and snapshot["pendingBytes"] == 0
+    before = STATS.count("Origin /download")
+    assert_names(run_guard_failure(guard, "bench", "-c", str(config), "--node", "Node Fast").lower(), "budget")
+    assert STATS.count("Origin /download") == before
+    assert json.loads(history.read_text())["used_bytes"] == snapshot["usedBytes"]
+
+
 def check_daemon_sweep(guard: Path, config: Path, history: Path) -> str:
     # The remaining budget admits one full sweep measurement.
     before = STATS.snapshot()
@@ -1569,6 +1590,7 @@ def exercise(core: Path, guard: Path) -> None:
                         raise AssertionError(f"rejected bench changed the measurement ledger: {rejected}")
 
                     sweep_scope = check_daemon_sweep(guard, default_config, default_history)
+                    check_over_budget(guard, default_config, default_history, provider)
 
                     interrupt_active_bench(guard, cancel_guard_config)
                     cancelled = json.loads(cancel_history.read_text())

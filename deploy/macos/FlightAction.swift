@@ -84,6 +84,7 @@ struct FlightActionPlan: Decodable, Hashable, Sendable {
     let bytesPerStream: Int64
     let groupBytes: Int64
     let remainingBytes: Int64?
+    let allowOverBudget: Bool
     let token: String
     let error: FlightActionIssue?
     let measurementNotice: String?
@@ -108,6 +109,7 @@ struct FlightActionPlan: Decodable, Hashable, Sendable {
         bytesPerStream = try values.decodeIfPresent(Int64.self, forKey: .bytesPerStream) ?? 0
         groupBytes = try values.decodeIfPresent(Int64.self, forKey: .groupBytes) ?? 0
         remainingBytes = try values.decodeIfPresent(Int64.self, forKey: .remainingBytes)
+        allowOverBudget = try values.decodeIfPresent(Bool.self, forKey: .allowOverBudget) ?? false
         token = try values.decodeIfPresent(String.self, forKey: .token) ?? ""
         error = try values.decodeIfPresent(FlightActionIssue.self, forKey: .error)
         measurementNotice = try values.decodeIfPresent(String.self, forKey: .measurementNotice)
@@ -118,14 +120,19 @@ struct FlightActionPlan: Decodable, Hashable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case schema, op, query, group, chain, type, current, nodes, selectableNodes, follower
-        case quickBytes, benchStreams, bytesPerStream, groupBytes, remainingBytes, token, error
+        case quickBytes, benchStreams, bytesPerStream, groupBytes, remainingBytes, allowOverBudget, token, error
         case measurementNotice, selectionNotice, googleCountry, countryReserve
+    }
+
+    func canAfford(_ cost: Int64) -> Bool {
+        guard cost > 0, let remainingBytes, remainingBytes >= 0 else { return false }
+        return allowOverBudget || cost <= remainingBytes
     }
 
     var canAffordSelection: Bool {
         guard googleCountry != nil else { return true }
-        guard let countryReserve, countryReserve > 0 else { return false }
-        return FlightActionBudget.permits(cost: countryReserve, remaining: remainingBytes)
+        guard let countryReserve else { return false }
+        return canAfford(countryReserve)
     }
 
     var isManualSelector: Bool {
