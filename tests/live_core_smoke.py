@@ -301,7 +301,10 @@ def wait_for_core(process: subprocess.Popen[bytes], port: int, secret: str, log:
             raise AssertionError(f"isolated Mihomo exited with {process.returncode}:\n{log.read_text(errors='replace')}")
         try:
             version = controller(port, secret, "GET", "/version")
-            if version.get("version"):
+            # The controller can answer /version before the file provider
+            # replaces its COMPATIBLE placeholder with the fixture nodes.
+            managed = controller(port, secret, "GET", "/proxies/Managed")
+            if version.get("version") and "Node Slow" in managed.get("all", []):
                 return
         except (OSError, AssertionError, json.JSONDecodeError):
             pass

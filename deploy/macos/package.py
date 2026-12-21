@@ -136,6 +136,10 @@ def main() -> int:
 
         helper = app / "Contents/MacOS/mi-guard-notify"
         plist = app / "Contents/Info.plist"
+        for name in ("us-cities.dat", "us-states.json", "US-Locations-NOTICE.txt"):
+            source = repo / "deploy/macos/Resources" / name
+            if (app / "Contents/Resources" / name).read_bytes() != source.read_bytes():
+                raise RuntimeError(f"packaged map resource does not match {name}")
         verify_binary(cli, args.deployment_target, repo)
         verify_binary(helper, args.deployment_target, repo)
         reader = app / "Contents/Helpers/mihomo-guard"

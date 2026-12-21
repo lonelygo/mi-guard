@@ -1,30 +1,37 @@
 import SwiftUI
 
-/// Project the same Natural Earth paths and regional anchors as the traffic
-/// layer. Only the labels move to make room for neighbouring East Asian exits.
+/// Coordinates never move to avoid collisions. Only the labels and leaders do.
 struct ExitRegionLayout {
     struct Marker: Identifiable {
         let region: ExitMapIndex.Region
         let point: CGPoint
         let caption: CGPoint?
+        let size: CGSize
         var id: String { region.id }
+        var labelRect: CGRect? {
+            caption.map { CGRect(x: $0.x - size.width / 2, y: $0.y - size.height / 2, width: size.width, height: size.height) }
+        }
     }
     let world: CGRect
     let markers: [Marker]
+    let usDetail: Bool
 
     init(regions: [ExitMapIndex.Region], size: CGSize) {
         let width = max(1, size.width), height = max(1, size.height)
+        let detail = regions.allSatisfy { $0.country == "US" } && regions.contains { $0.city != nil }
+        usDetail = detail
         let places = regions.compactMap { region -> (ExitMapIndex.Region, CGPoint)? in
-            guard let anchor = FlightOrigins.coordinate(for: region.id),
+            guard let anchor = region.coordinate,
                   let unit = FlightProjection.point(for: anchor, in: CGSize(width: 1, height: 0.5)) else { return nil }
             return (region, unit)
-        }.sorted { $0.1.y < $1.1.y }
+        }.sorted { $0.1.y == $1.1.y ? $0.0.id < $1.0.id : $0.1.y < $1.1.y }
         let xs = places.map { $0.1.x }, ys = places.map { $0.1.y }
         let left = xs.min() ?? 0, right = xs.max() ?? 1
         let top = ys.min() ?? 0, bottom = ys.max() ?? 0.5
-        let fitX = max(1, width - 144) / max(0.01, right - left)
-        let fitY = max(1, height - 72) / max(0.01, bottom - top)
-        let scale = max(1, min(width * 2.15, fitX, fitY))
+        let fitX = max(1, width - (detail ? 180 : 144)) / max(0.01, right - left)
+        let fitY = max(1, height - min(height * 0.35, detail ? 96 : 72)) / max(0.01, bottom - top)
+        let cap = detail ? min(width * 11, height * 30) : width * 2.15
+        let scale = max(1, min(cap, fitX, fitY))
         func origin(_ span: CGFloat, _ extent: CGFloat, _ center: CGFloat) -> CGFloat {
             if span >= extent { return (span - extent) / 2 }
             return min(0, max(span - extent, span / 2 - center * scale))
@@ -36,18 +43,31 @@ struct ExitRegionLayout {
         var reserved = points.map { CGRect(x: $0.x - 9, y: $0.y - 9, width: 18, height: 18) }
         let bounds = CGRect(origin: .zero, size: size).insetBy(dx: 4, dy: 4)
         markers = zip(places, points).map { item, point in
-            let sign: CGFloat = point.x > width / 2 ? 1 : -1
-            for dy: CGFloat in [0, -24, 24, -45, 45, -70, 70, -96, 96] {
-                for dx in [57 * sign, -57 * sign, 96 * sign, -96 * sign] {
+            let region = item.0
+            // Close, nearly horizontal pairs should point away from each
+            // other. Otherwise the two leaders can run through both dots.
+            let neighbor = points.filter { other in
+                other != point && abs(other.y - point.y) < 17 && abs(other.x - point.x) < 90
+            }.min { abs($0.x - point.x) < abs($1.x - point.x) }
+            let sign: CGFloat = point.x > (neighbor?.x ?? width / 2) ? 1 : -1
+            let labelSize = region.city == nil ? CGSize(width: 72, height: 25) :
+                detail ? CGSize(width: 158, height: 43) : CGSize(width: 116, height: 25)
+            let half = labelSize.width / 2, gap = labelSize.height + 6
+            let distance = half + (detail ? 24 : 17)
+            for dy: CGFloat in [0, -gap, gap, -2 * gap, 2 * gap, -3 * gap, 3 * gap, -4 * gap, 4 * gap] {
+                let offsets: [CGFloat] = [distance, -distance, distance + 46, -distance - 46, 0, distance + 92, -distance - 92]
+                for offset in offsets {
+                    let dx = offset * sign
                     let label = CGPoint(x: point.x + dx, y: point.y + dy)
-                    let box = CGRect(x: label.x - 40, y: label.y - 15, width: 80, height: 30)
+                    let box = CGRect(x: label.x - half, y: label.y - labelSize.height / 2,
+                                     width: labelSize.width, height: labelSize.height).insetBy(dx: -3, dy: -2)
                     if bounds.contains(box) && !reserved.contains(where: { $0.intersects(box) }) {
                         reserved.append(box)
-                        return Marker(region: item.0, point: point, caption: label)
+                        return Marker(region: region, point: point, caption: label, size: labelSize)
                     }
                 }
             }
-            return Marker(region: item.0, point: point, caption: nil)
+            return Marker(region: region, point: point, caption: nil, size: labelSize)
         }
     }
 }
@@ -66,12 +86,17 @@ struct ExitRegionMap: View {
             let layout = ExitRegionLayout(regions: index.regions, size: geo.size)
             ZStack(alignment: .topLeading) {
                 surface
-                FlightMapCanvas(routes: [], origin: nil, showTargets: false, animated: false, interval: nil,
-                                selectedRouteID: nil, focusedRouteID: nil, topReserved: 0, bottomReserved: 0,
-                                emptyState: nil, hover: { _, _ in }, select: { _ in })
-                    .frame(width: layout.world.width, height: layout.world.height)
-                    .position(x: layout.world.midX, y: layout.world.midY)
-                    .accessibilityHidden(true).allowsHitTesting(false)
+                if layout.usDetail {
+                    ExitUSBackdrop(layout: layout, selected: index.selection?.city)
+                        .accessibilityHidden(true).allowsHitTesting(false)
+                } else {
+                    FlightMapCanvas(routes: [], origin: nil, showTargets: false, animated: false, interval: nil,
+                                    selectedRouteID: nil, focusedRouteID: nil, topReserved: 0, bottomReserved: 0,
+                                    emptyState: nil, hover: { _, _ in }, select: { _ in })
+                        .frame(width: layout.world.width, height: layout.world.height)
+                        .position(x: layout.world.midX, y: layout.world.midY)
+                        .accessibilityHidden(true).allowsHitTesting(false)
+                }
                 Canvas { context, _ in
                     for marker in layout.markers {
                         let color = tint(marker)
@@ -89,7 +114,7 @@ struct ExitRegionMap: View {
                     }
                 }.allowsHitTesting(false)
                 ForEach(layout.markers) { marker in
-                    pin(marker)
+                    pin(marker, detail: layout.usDetail)
                 }
                 if layout.markers.isEmpty {
                     Text(index.addresses.isEmpty ? "没有符合筛选条件的出口" : "缺少可定位的 CF 地区记录")
@@ -101,10 +126,10 @@ struct ExitRegionMap: View {
         }
         .clipShape(RoundedRectangle(cornerRadius: 10))
         .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(muted.opacity(0.5), lineWidth: 0.7))
-        .accessibilityElement(children: .contain).accessibilityLabel("Cloudflare 出口地区，数字为独立 IP 数")
+        .accessibilityElement(children: .contain).accessibilityLabel("出口 IP 分布，美国为估算城市，其余按地区汇总")
     }
 
-    private func isSelected(_ marker: ExitRegionLayout.Marker) -> Bool { index.selection?.location == marker.id }
+    private func isSelected(_ marker: ExitRegionLayout.Marker) -> Bool { index.selection?.markerID == marker.id }
 
     private func tint(_ marker: ExitRegionLayout.Marker) -> Color {
         if marker.region.mismatch {
@@ -113,33 +138,46 @@ struct ExitRegionMap: View {
         return DashboardStyle.accent
     }
 
-    private func pin(_ marker: ExitRegionLayout.Marker) -> some View {
+    private func pin(_ marker: ExitRegionLayout.Marker, detail: Bool) -> some View {
         let active = isSelected(marker)
         let color = tint(marker)
-        let name = Locale(identifier: "zh_CN").localizedString(forRegionCode: marker.id) ?? marker.id
-        let detail = "\(name) · \(marker.region.count) 个出口 IP" + (marker.region.mismatch ? " · CF 与 Google 地区不同" : "")
-        let center = marker.caption ?? marker.point
-        return Button {
-            filter.country = filter.country == marker.id ? nil : marker.id
-            filter.selectedIP = nil
-        } label: {
-            if marker.caption != nil {
-                HStack(spacing: 5) {
-                    if marker.region.mismatch { Image(systemName: "exclamationmark.triangle.fill").font(.caption2) }
-                    Text(marker.id).fontWeight(.bold)
-                    Text("\(marker.region.count)").monospacedDigit()
+        let region = marker.region
+        let area = Locale(identifier: "zh_CN").localizedString(forRegionCode: region.country) ?? region.country
+        let name = region.city.map { "\($0.title) 附近（IP 估算）" } ?? area
+        let summary = "\(name) · \(region.count) 个出口 IP" + (region.mismatch ? " · CF 与 Google 地区不同" : "")
+        let address = region.count == 1 ? region.firstIP : nil
+        let hint = filter.country == region.country && region.city == nil ? "点击显示所有地区" : "点击查看出口和节点"
+        let action = { filter.select(region) }
+        return Group {
+            if let center = marker.caption {
+                Button(action: action) {
+                    VStack(spacing: 2) {
+                        HStack(spacing: 5) {
+                            if region.mismatch { Image(systemName: "exclamationmark.triangle.fill").font(.caption2) }
+                            Text(region.city.map { detail ? $0.title : $0.name } ?? region.country)
+                                .fontWeight(.semibold).truncationMode(.tail)
+                            if !detail || region.city == nil { Text("\(region.count)").monospacedDigit().fixedSize() }
+                        }
+                        if detail && region.city != nil {
+                            Text(address ?? "\(region.count) 个出口 IP").font(.system(.caption, design: .monospaced))
+                                .truncationMode(.middle).padding(.horizontal, 4)
+                        }
+                    }
+                    .font(.callout).lineLimit(1).foregroundColor(active ? surface : color)
+                    .padding(.horizontal, 5).frame(width: marker.size.width, height: marker.size.height)
+                    .background(active ? color : surface, in: RoundedRectangle(cornerRadius: 7))
+                    .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(color.opacity(0.85), lineWidth: 1))
+                    .contentShape(Rectangle())
                 }
-                .font(.callout).lineLimit(1).foregroundColor(active ? surface : color)
-                .frame(width: 72, height: 25)
-                .background(active ? color : surface, in: RoundedRectangle(cornerRadius: 7))
-                .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(color.opacity(0.85), lineWidth: 1))
-                .contentShape(Rectangle())
-            } else {
+                .buttonStyle(.plain).help([summary, address, hint].compactMap { $0 }.joined(separator: "\n"))
+                .accessibilityLabel(summary).accessibilityValue(active ? "当前出口" : "查看出口")
+                .position(center)
+            }
+            Button(action: action) {
                 Color.clear.frame(width: 18, height: 18).contentShape(Rectangle())
             }
+            .buttonStyle(.plain).help(summary).accessibilityLabel(summary)
+            .accessibilityHidden(marker.caption != nil).position(marker.point)
         }
-        .buttonStyle(.plain).help(detail + "，点击筛选，再次点击还原")
-        .accessibilityLabel(detail).accessibilityValue(filter.country == marker.id ? "已筛选" : "未筛选")
-        .position(center)
     }
 }

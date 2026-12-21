@@ -270,10 +270,12 @@ daemon 每 10 秒观察一次活跃连接，累计已观测的字节增量。「
 
 打开「飞行地图 → 出口 IP」。**节点直出**把普通节点和链式前置按节点名去重，再按最近实测的公网 IPv4 或 IPv6 归并。**链式最终**单列当前前置所对应的整条链。打开和刷新页面仅读取内核清单和本地历史。内核离线时改看历史记录，无法确认仍在使用哪些节点。
 
-1. 地图上的数字是该地区的独立地址数。点地区筛选，再点一次还原。选中地址查看共用它的所有节点，搜索 IP、节点名或接入点也会保留同出口的其他节点。「未观测」可单独打开，不计入出口数。地址数无法证明有多少台物理服务器或机房。
-2. 地图用 Cloudflare Trace 的 `loc` 定位到国家或地区中心。`colo` 单列为 [Cloudflare 接入机房](https://developers.cloudflare.com/support/troubleshooting/general-troubleshooting/geographic-traffic-routing/)，它可能在别的城市。若一个地址有冲突的地区记录，列表保留各结果，地图不猜位置。「仅看差异」只筛出同轮 CF 和 Google 条款地区均明确且不同的地址。Google 观测不能证明具体应用和账号的可用性。
+1. 总览上的数字是独立地址数。**美国出口**按实测 IPv4 或 IPv6 估算城市。点城市或美国地址即可放大，查看州界、城市与出口 IP，切换标记可对照各自的节点和测速。点「全部地区」返回。同城多个 IP 共用标记，仍可逐个选择。搜索支持城市英文名、州名、IP、节点名和接入点。其他国家和地区保留汇总标记，点一次筛选，再点一次还原。「未观测」可单独打开，不计入出口数。
+2. Cloudflare Trace 的 `loc` 确认国家或地区。只有明确为 US 的 IP 才查 App 内置的离线城市库。已有记录可直接显示，不向第三方发送 IP，不触发补测。查不到城市时只显示国家，有冲突的地区记录保留在列表。城市估算可能与测速网页不同，无法确认具体机房。`colo` 单列为 [Cloudflare 接入点](https://developers.cloudflare.com/support/troubleshooting/general-troubleshooting/geographic-traffic-routing/)，可能与出口不在同一城市。「仅看差异」只筛出同轮 CF 和 Google 条款地区均明确且不同的地址。Google 观测不能证明具体应用和账号的可用性。
 3. 节点表展示上次带宽下载和同次 HTTP 204 延迟（毫秒）。展开整行查看观测、测速时间、流数和下载上限。失败、未测速与缺失延迟分开显示。超过 24 小时的出口标为旧记录，测速早于最近一次地址变化则标明「换 IP 前测得」。链式最终出口不沿用前置测速值。
 4. 「补测本组」需要确认，可临时检查隔离入口覆盖的普通 `Selector` 或 `URLTest` 组。只测出口和地区，Google 查询逐个预留并按实际读取量结算。补测不下载测速文件，不改业务组选项，也不把新组纳入自动巡检。中途停止会保留已完成记录。默认不增加常驻探测频率。
+
+**离线数据来源**　美国城市估算使用 [DB-IP IP to City Lite](https://db-ip.com/db/download/ip-to-city-lite) 2026 年 12 月版（[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)）。mi-guard 提取美国地址段，去除街区后缀，坐标四舍五入到 0.1°，转换为分页索引。州界来自 [Natural Earth](https://www.naturalearthdata.com/about/terms-of-use/) 1:50m。数据随 App 发布，不在后台下载。维护者可使用 [生成脚本](deploy/macos/build_us_locations.py) 及其列出的两个输入文件重建资源。
 
 ### 出口 IP 变更与监测状态
 

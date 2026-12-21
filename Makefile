@@ -35,6 +35,7 @@ test-macos-notify:
 	"$(BUILD_DIR)/notification-inbox-tests"
 
 test-macos-dashboard: cli
+	cp deploy/macos/Resources/us-cities.dat deploy/macos/Resources/us-states.json "$(BUILD_DIR)/"
 	xcrun swiftc -warnings-as-errors $(SWIFT_FLAGS) deploy/macos/DashboardData.swift tests/dashboard_data.swift -o "$(BUILD_DIR)/dashboard-data-tests"
 	"$(BUILD_DIR)/dashboard-data-tests"
 	xcrun swiftc -warnings-as-errors $(SWIFT_FLAGS) deploy/macos/DashboardData.swift deploy/macos/ExitScoreData.swift tests/exit_score.swift -o "$(BUILD_DIR)/exit-score-tests"
@@ -78,6 +79,7 @@ app: cli $(BUILD_DIR)/AppIcon.icns
 	cp deploy/macos/Info.plist "$(BUILD_DIR)/mi-guard.app/Contents/Info.plist"
 	cp "$(BUILD_DIR)/AppIcon.icns" "$(BUILD_DIR)/mi-guard.app/Contents/Resources/AppIcon.icns"
 	cp deploy/macos/Resources/public_suffix_list.dat "$(BUILD_DIR)/mi-guard.app/Contents/Resources/public_suffix_list.dat"
+	cp deploy/macos/Resources/us-cities.dat deploy/macos/Resources/us-states.json deploy/macos/Resources/US-Locations-NOTICE.txt "$(BUILD_DIR)/mi-guard.app/Contents/Resources/"
 	cp "$(BUILD_DIR)/mihomo-guard" "$(BUILD_DIR)/mi-guard.app/Contents/Helpers/mihomo-guard"
 	codesign --force --sign - --timestamp=none "$(BUILD_DIR)/mi-guard.app/Contents/Helpers/mihomo-guard"
 	xcrun swiftc -O $(SWIFT_FLAGS) $(APP_SWIFT) -o "$(BUILD_DIR)/mi-guard.app/Contents/MacOS/mi-guard-notify"

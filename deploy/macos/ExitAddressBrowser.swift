@@ -27,7 +27,7 @@ struct ExitAddressBrowser: View {
     private var list: some View {
         VStack(alignment: .leading, spacing: 7) {
             HStack(spacing: 6) {
-                Text(filter.country.map { "\($0) 出口" } ?? "出口地址").font(.headline)
+                Text(filter.country.map { $0 == "US" ? "美国出口" : "\($0) 出口" } ?? "出口地址").font(.headline)
                 if filter.country != nil {
                     Button { filter.country = nil } label: {
                         Image(systemName: "xmark.circle.fill").flightSecondaryText()
@@ -56,7 +56,7 @@ struct ExitAddressBrowser: View {
     private func address(_ row: ExitMapAddress) -> some View {
         let selected = index.selection?.id == row.id
         let selectedColor = dracula ? FlightAppearancePalette.surface : DashboardStyle.accent.opacity(0.15)
-        return Button { filter.selectedIP = row.id } label: {
+        return Button { filter.select(row) } label: {
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 5) {
                     Text(row.missing ? "未观测" : row.id).font(.system(.callout, design: .monospaced).weight(.medium))
@@ -72,7 +72,11 @@ struct ExitAddressBrowser: View {
                             Image(systemName: "exclamationmark.triangle.fill")
                                 .foregroundColor(dracula ? FlightAppearancePalette.orange : .primary)
                         }
-                        Text("CF " + (row.location ?? (row.countries.isEmpty ? "未知" : "多地区")))
+                        if let city = row.city {
+                            Text(city.title).truncationMode(.middle)
+                        } else {
+                            Text("CF " + (row.location ?? (row.countries.isEmpty ? "未知" : "多地区")))
+                        }
                         Text("· Google " + row.google)
                     }
                 }.font(.caption).lineLimit(1).flightSecondaryText()
@@ -113,6 +117,13 @@ private struct ExitAddressDetail: View {
                     if !row.colos.isEmpty { Text("接入点 " + row.colos).help("Cloudflare 接入机房，不能据此定位代理机房") }
                     Text("Google " + row.google)
                 }.font(.callout).lineLimit(1).flightSecondaryText()
+                if let city = row.city {
+                    Label("\(city.stateName) · \(city.name) 附近", systemImage: "mappin.and.ellipse")
+                        .font(.callout.weight(.medium)).lineLimit(1)
+                        .help("DB-IP 离线估算 · \(city.title) 附近，无法确认具体机房")
+                } else if row.location == "US" {
+                    Text("仅确认美国，离线库缺少城市位置").font(.caption).flightSecondaryText()
+                }
             }
             Divider()
             HStack(spacing: 6) {

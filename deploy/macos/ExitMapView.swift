@@ -155,7 +155,7 @@ struct ExitMapContent: View {
             }
             HStack(spacing: 4) {
                 Image(systemName: "magnifyingglass").flightSecondaryText()
-                TextField("IP 或节点", text: $filter.search).textFieldStyle(.plain)
+                TextField("IP、节点或城市", text: $filter.search).textFieldStyle(.plain)
                 if !filter.search.isEmpty {
                     Button { filter.search = "" } label: { Image(systemName: "xmark.circle.fill") }
                         .buttonStyle(.plain).accessibilityLabel("清除搜索")
@@ -178,6 +178,13 @@ struct ExitMapContent: View {
 
     private func summary(_ index: ExitMapIndex) -> some View {
         HStack(spacing: 9) {
+            if filter.country == "US" && index.usDetail && index.visible.count < index.addresses.count {
+                Button {
+                    filter.country = nil
+                } label: {
+                    Label("全部地区", systemImage: "chevron.left")
+                }.buttonStyle(.plain).foregroundColor(DashboardStyle.accent).fixedSize()
+            }
             Text("\(index.independent) 个独立 IP").fontWeight(.semibold)
             Text("已观测 \(index.observed)/\(index.total)").flightSecondaryText()
             if index.differences > 0 {
@@ -185,15 +192,23 @@ struct ExitMapContent: View {
                     .foregroundColor(dracula ? FlightAppearancePalette.orange : .primary)
             }
             Spacer(minLength: 4)
-            Text("CF 地区 · IP 数").flightSecondaryText()
+            if index.hasCities && index.missingCities > 0 {
+                Text("美国 \(index.missingCities) 个 IP 仅到国家").flightSecondaryText()
+            } else if index.usDetail {
+                Text("美国 · DB-IP 城市估算").flightSecondaryText()
+            } else {
+                Text(index.hasCities ? "美国按城市估算 · 数字为 IP 数" : "CF 地区 · IP 数").flightSecondaryText()
+            }
             Button { explain.toggle() } label: { Image(systemName: "info.circle") }
                 .buttonStyle(.plain).accessibilityLabel("定位与测速说明")
                 .popover(isPresented: $explain) {
                     VStack(alignment: .leading, spacing: 8) {
                         Text("如何读这张图").font(.headline)
-                        Text("标记位于 Cloudflare 返回的国家或地区中心。接入点是处理请求的 Cloudflare 机房，无法据此定位代理服务器。")
+                        Text("美国出口按实测 IP 在本机估算城市。点城市放大美国地图，点另一座城市查看对应 IP。没有城市数据时只显示美国。其他地区按 Cloudflare 返回的国家或地区汇总。")
+                        Text("城市标记表示大致范围，无法确认具体机房。CF 接入点只表示处理请求的 Cloudflare 机房。")
                         Text("每个节点取最近一次实测 IP，按地址去重。已选表示内核组的当前选择。超过 24 小时的观测会标为旧记录。")
                         Text("Google 地区来自同一条线路的匿名条款页。带宽和 HTTP 204 延迟来自独立的节点测速。")
+                        Text("城市估算源自 [DB-IP](https://db-ip.com/db/download/ip-to-city-lite) 2026 年 12 月离线库（[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)），仅保留美国范围并对坐标取整到 0.1°。州界来自 Natural Earth。")
                         Text("清单更新于 " + DashboardFormat.stamp.string(from: report.generatedAt)).flightSecondaryText()
                     }.font(.callout).fixedSize(horizontal: false, vertical: true)
                         .padding(15).frame(width: 335, alignment: .leading)

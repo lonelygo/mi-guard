@@ -81,9 +81,20 @@ struct ExitMapReport: Decodable, Sendable {
 struct ExitMapAddress: Identifiable {
     let id: String
     let nodes: [ExitMapReport.Node]
+    let city: ExitUSCity?
+
+    init(id: String, nodes: [ExitMapReport.Node], locate: (String) -> ExitUSCity? = ExitUSCity.lookup) {
+        self.id = id
+        self.nodes = nodes
+        // Only enrich unambiguous CF US observations. Never use a group
+        // name, the CF serving data center or a different IP as a proxy.
+        city = !id.isEmpty && Set(nodes.compactMap { $0.trace?.cf }) == ["US"] ? locate(id) : nil
+    }
+
     var missing: Bool { id.isEmpty }
     var countries: [String] { Array(Set(nodes.compactMap { $0.trace?.cf })).sorted() }
     var location: String? { countries.count == 1 ? countries.first : nil }
+    var markerID: String? { city.map { "US/\($0.state)/\($0.name)" } ?? location }
     var mismatch: Bool { nodes.contains(where: \.mismatch) }
     var hasSelection: Bool { nodes.contains { $0.selected?.isEmpty == false } }
     var google: String {
@@ -102,6 +113,21 @@ struct ExitMapFilter: Equatable {
     var selectedIP: String?
     var exactIP: String?
 
+    mutating func select(_ region: ExitMapIndex.Region) {
+        if country == region.country && region.city == nil {
+            country = nil
+            selectedIP = nil
+        } else {
+            country = region.country
+            selectedIP = region.firstIP
+        }
+    }
+
+    mutating func select(_ row: ExitMapAddress) {
+        if row.city != nil { country = "US" }
+        selectedIP = row.id
+    }
+
     mutating func locate(_ change: ExitMapReport.Change) {
         // A historical address may have disappeared. Never fall through to
         // the first unrelated address when following a notification.
@@ -114,10 +140,15 @@ struct ExitMapIndex {
     let visible: [ExitMapAddress]
     let selection: ExitMapAddress?
     let observed, total: Int
-    var independent: Int { addresses.filter { !$0.missing }.count }
-    var differences: Int { addresses.filter(\.mismatch).count }
+    var independent: Int { visible.filter { !$0.missing }.count }
+    var differences: Int { visible.filter(\.mismatch).count }
+    var hasCities: Bool { addresses.contains { $0.city != nil } }
+    var usDetail: Bool {
+        hasCities && visible.contains { $0.city != nil } && visible.allSatisfy { $0.location == nil || $0.location == "US" }
+    }
+    var missingCities: Int { visible.filter { $0.location == "US" && $0.city == nil }.count }
 
-    init(report: ExitMapReport, filter: ExitMapFilter) {
+    init(report: ExitMapReport, filter: ExitMapFilter, locate: (String) -> ExitUSCity? = ExitUSCity.lookup) {
         let candidates = report.nodes.compactMap { node -> ExitMapReport.Node? in
             guard (node.chain != nil) == filter.final else { return nil }
             if filter.group.isEmpty { return node }
@@ -130,10 +161,12 @@ struct ExitMapIndex {
         // A search finds the complete IP cluster so its siblings remain visible.
         let measuredCountries = Set(candidates.compactMap { $0.measurement != nil ? $0.trace?.cf : nil })
         let matches = Dictionary(grouping: candidates, by: { $0.trace?.ip ?? "" }).compactMap { ip, nodes -> ExitMapAddress? in
-            let row = ExitMapAddress(id: ip, nodes: nodes)
+            let row = ExitMapAddress(id: ip, nodes: nodes, locate: locate)
             if filter.mismatchesOnly && !row.mismatch { return nil }
             if term == filter.exactIP { return ip == term ? row : nil }
             if term.isEmpty || ip.localizedCaseInsensitiveContains(term) { return row }
+            if let city = row.city, city.title.localizedCaseInsensitiveContains(term)
+                || city.stateName.localizedCaseInsensitiveContains(term) { return row }
             return nodes.contains { node in
                 [node.name, node.chain, node.trace?.cf, node.trace?.colo, node.trace?.google].compactMap { $0 }
                     .contains { $0.localizedCaseInsensitiveContains(term) }
@@ -148,9 +181,9 @@ struct ExitMapIndex {
             return a.id.localizedStandardCompare(b.id) == .orderedAscending
         }
         addresses = matches
-        total = matches.reduce(0) { $0 + $1.nodes.count }
-        observed = total - (matches.first(where: \.missing)?.nodes.count ?? 0)
         visible = matches.filter { filter.country == nil || $0.location == filter.country }
+        total = visible.reduce(0) { $0 + $1.nodes.count }
+        observed = total - (visible.first(where: \.missing)?.nodes.count ?? 0)
         selection = visible.first { $0.id == filter.selectedIP } ?? visible.first
     }
 
@@ -158,11 +191,25 @@ struct ExitMapIndex {
         let id: String
         let count: Int
         let mismatch: Bool
+        var city: ExitUSCity?
+        var firstIP: String?
+        var country: String { city == nil ? id : "US" }
+        var coordinate: FlightCoordinate? { city?.coordinate ?? FlightOrigins.coordinate(for: country) }
     }
 
     var regions: [Region] {
-        Dictionary(grouping: addresses.filter { !$0.missing && $0.location != nil }, by: { $0.location ?? "" })
-            .map { Region(id: $0.key, count: $0.value.count, mismatch: $0.value.contains(where: \.mismatch)) }
+        // In a city view an unresolved US address stays in the list. A
+        // country centroid among city pins would look like a third city.
+        let cityView = usDetail, known = hasCities
+        let pins = addresses.filter { row in
+            if cityView { return row.city != nil }
+            return !row.missing && row.markerID != nil && !(known && row.markerID == "US")
+        }
+        return Dictionary(grouping: pins, by: { $0.markerID ?? "" })
+            .map { key, rows in
+                Region(id: key, count: rows.count, mismatch: rows.contains(where: \.mismatch),
+                       city: rows.first?.city, firstIP: rows.first?.id)
+            }
             .sorted { $0.id < $1.id }
     }
 }

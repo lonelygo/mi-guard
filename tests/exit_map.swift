@@ -31,6 +31,74 @@ func testExitMap(in directory: URL, preferences: UserDefaults) throws {
     precondition(other.selection?.id == v6 && other.selection?.hasSelection == false && other.selection?.mismatch == false)
     let final = ExitMapIndex(report: report, filter: ExitMapFilter(final: true))
     precondition(final.total == 1 && final.selection?.google == "IR")
+    testExitUSLocations()
+    let east = ExitUSCity(name: "Reston", state: "VA", coordinate: .init(latitude: 39, longitude: -77.4))
+    let midwest = ExitUSCity(name: "Chicago", state: "IL", coordinate: .init(latitude: 41.9, longitude: -87.6))
+    let us = (1...4).map { node("v4-\($0)", ip, "US", "US") } + (1...4).map { node("v6-\($0)", v6, "US", "US") }
+    let asia = ["TW", "SG", "HK", "JP"].enumerated().map { i, code in
+        node("other-\(code)", "192.0.2.\(i)", code, "CN")
+    }
+    func map(_ nodes: [ExitMapReport.Node], _ scope: ExitMapFilter = .init()) -> ExitMapIndex {
+        let fixture = ExitMapReport(generatedAt: now, online: false, groups: nil, nodes: nodes,
+            changes: [], warnings: nil, probeBytes: 1024, remainingBytes: nil, allowOverBudget: false)
+        return ExitMapIndex(report: fixture, filter: scope) { value in
+            precondition(!value.hasPrefix("192.0.2."), "non-US IP was looked up")
+            switch value {
+            case ip, "203.0.113.8": return midwest
+            case v6: return east
+            default: return nil
+            }
+        }
+    }
+    let world = map(us + asia)
+    precondition(!world.usDetail && world.independent == 6 && world.differences == 4)
+    precondition(world.regions.map(\.id) == ["HK", "JP", "SG", "TW", "US/IL/Chicago", "US/VA/Reston"])
+    precondition(world.regions.allSatisfy { $0.count == 1 })
+    let chicago = world.regions.first { $0.city == midwest }!
+    let virginia = world.regions.first { $0.city == east }!
+    var scope = ExitMapFilter()
+    scope.select(chicago)
+    let focused = map(us + asia, scope)
+    precondition(focused.usDetail && focused.independent == 2 && focused.observed == 8 && focused.total == 8)
+    precondition(focused.differences == 0 && focused.selection?.id == ip && focused.selection?.nodes.count == 4)
+    precondition(focused.regions.count == 2 && focused.selection?.colos == "TPE")
+    scope.select(virginia)
+    precondition(map(us + asia, scope).selection?.id == v6)
+    scope.country = nil
+    precondition(map(us + asia, scope).selection?.city == east && !map(us + asia, scope).usDetail)
+    scope.select(focused.selection!)
+    precondition(scope.country == "US" && scope.selectedIP == ip)
+    for term in ["reston", "弗吉尼亚", "Reston, VA"] {
+        let result = map(us + asia, .init(search: term))
+        precondition(result.regions.count == 1 && result.selection?.city == east && result.total == 4)
+    }
+    let shared = map(us + [node("another", "203.0.113.8", "US", "CN")])
+    let combined = shared.regions.first { $0.city == midwest }!
+    precondition(combined.count == 2 && combined.mismatch && shared.independent == 3)
+    let partial = map(us + [node("unknown", "203.0.113.9", "US", "US")])
+    precondition(partial.missingCities == 1 && partial.independent == 3 && partial.regions.count == 2)
+    let conflict = map(us + [node("conflict", ip, "SG", "SG")])
+    precondition(conflict.regions.count == 1 && conflict.regions.first?.city == east)
+    let chain = map(us + [node("different", "203.0.113.8", "US", "IR", chain: "final")], .init(final: true))
+    precondition(chain.regions.count == 1 && chain.selection?.id == "203.0.113.8" && chain.differences == 1)
+    for size in [CGSize(width: 610, height: 129), CGSize(width: 610, height: 155),
+                 CGSize(width: 880, height: 312), CGSize(width: 1220, height: 625)] {
+        let wide = ExitRegionLayout(regions: world.regions, size: size)
+        let local = ExitRegionLayout(regions: focused.regions, size: size)
+        precondition(!wide.usDetail && local.usDetail && local.world.width > wide.world.width)
+        for layout in [wide, local] {
+            let labels = layout.markers.compactMap(\.labelRect)
+            precondition(labels.count == layout.markers.count, "missing label at \(size)")
+            let west = layout.markers.first { $0.region.city == midwest }!.point
+            let eastPoint = layout.markers.first { $0.region.city == east }!.point
+            precondition(west.x < eastPoint.x && west.y < eastPoint.y)
+            for (i, rect) in labels.enumerated() {
+                precondition(CGRect(origin: .zero, size: size).contains(rect))
+                precondition(!labels.prefix(i).contains(where: rect.intersects))
+                precondition(!layout.markers.contains { rect.contains($0.point) })
+            }
+        }
+    }
     var filter = ExitMapFilter()
     filter.locate(.init(id: "old", before: ip, after: "203.0.113.", at: old, chain: nil, members: []))
     precondition(ExitMapIndex(report: report, filter: filter).selection == nil)
@@ -68,4 +136,23 @@ func testExitMap(in directory: URL, preferences: UserDefaults) throws {
                  monitor.summary.contains("逾期") && monitor.summary.contains("1 条地区异常"))
     precondition(monitor.jobs[1].shortfall == 7702 && monitor.jobs[2].title == "Google 链尾")
     print("Exit map grouping, unknown addresses, exact notification links, marker layout and monitor states passed")
+}
+
+private func testExitUSLocations() {
+    // Known boundaries in the bundled December 2026 data, queried offline.
+    precondition(ExitUSState.all.count == 51 && ExitUSState.all["IL"]?.rings.isEmpty == false)
+    let v4 = ExitUSCity.lookup("1.32.233.0")
+    precondition(v4?.title == "Ashburn, VA" && v4?.coordinate.isValid == true)
+    precondition(ExitUSCity.lookup("::ffff:1.32.233.255") == v4)
+    let v6 = ExitUSCity.lookup("2600:1:1::")
+    precondition(v6?.title == "Overland Park, KS")
+    precondition(ExitUSCity.lookup("2600:1:1:ffff:ffff:ffff:ffff:ffff") == v6)
+    precondition(ExitUSCity.lookup("2600:1:2::")?.state == "OH")
+    // The December source labels 54.135.9.0 Wisconsin, but places it in London.
+    // It must remain a gap, never inherited from an adjacent range.
+    for address in ["54.135.9.0", "1.32.232.255", "1.32.234.0", "invalid", "1.32.233.0\0evil", "::1", "2001:db8::1", "192.0.2.3"] {
+        precondition(ExitUSCity.lookup(address) == nil, address)
+    }
+    precondition(ExitUSIndex(Data()) == nil && ExitUSIndex(Data("USC1xxxxxxxx".utf8)) == nil)
+    print("Offline US IP lookup, geographic scope, city grouping, marker selection and compact layouts passed")
 }
