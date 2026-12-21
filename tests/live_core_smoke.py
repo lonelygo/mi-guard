@@ -84,6 +84,8 @@ class ProbeHandler(http.server.BaseHTTPRequestHandler):
         elif path == "/trace":
             # Fixture text only. All requests and proxy hops stay on loopback.
             payload = b"ip=9.9.9.9\ncolo=LAX\nloc=US\nwarp=off\n"
+        elif path == "/trace-after":
+            payload = b"ip=1.1.1.1\ncolo=ORD\nloc=US\nwarp=off\n"
         elif path == "/download":
             if body:
                 STATS.hit(f"Download {self.headers.get('Range', '')}")
@@ -734,6 +736,27 @@ def check_egress(
         assert (result["google"]["status"], result["google"]["reason"]) == ("unknown", "budget")
         assert all(selection(port, secret, g) == current for g, current in initial.items())
 
+    atlas = ["exit-map", "-c", str(limited)]
+    traces = STATS.count("Origin /trace")
+    catalog = json.loads(run_guard(guard, *atlas))
+    assert catalog["online"] and catalog["changes"] == []
+    assert sum(row["name"] == "Node Slow" and "chain" not in row for row in catalog["nodes"]) == 1
+    run_guard_failure(guard, *atlas, "--survey", "-g", "Mirror")
+    assert STATS.count("Origin /trace") == traces, "map or unaffordable survey issued a trace"
+    replacement = config.with_name("egress-replacement.yaml")
+    replacement.write_text(settings.replace("/trace\n", "/trace-after\n"))
+    for node in ("Node Fast", "Node Slow", "Node Slow"):
+        run_guard(guard, "egress", "-c", str(replacement), "-g", "Mirror", "--node", node)
+    changed = json.loads(run_guard(guard, *atlas))
+    assert len(changed["changes"]) == 1, changed["changes"]
+    event = changed["changes"][0]
+    assert event["before"] == "9.9.9.9" and event["after"] == "1.1.1.1"
+    assert {m["current"]["node"] for m in event["members"]} == {"Node Slow", "Node Fast"}
+    assert json.loads(run_guard(guard, *atlas, "--event", event["id"]))["changes"][0] == event
+    assert any(row.get("chain") == "Chain" and row["trace"]["ip"] == "9.9.9.9" for row in changed["nodes"])
+    assert STATS.count("Origin /trace-after") == 3 and STATS.count("Origin /download") == downloads
+    assert all(selection(port, secret, g) == current for g, current in initial.items())
+
 
 def check_map_actions(guard: Path, config: Path, port: int, secret: str) -> dict:
     def request(op, group="Chain", *, node=None, token=None, failure=False, source=config):
@@ -968,12 +991,15 @@ def check_daemon_sweep(guard: Path, config: Path, history: Path) -> str:
     before = STATS.snapshot()
     used = json.loads(history.read_text())["used_bytes"]
     process = start_daemon(guard, config)
+    monitor = None
     try:
         deadline = time.monotonic() + 6
         while process.poll() is None and time.monotonic() < deadline:
             samples = json.loads(history.read_text())["samples"]
             if any(s["kind"] == "sweep" and s["bytes"] > 0 for s in samples):
-                break
+                monitor = json.loads(run_guard(guard, "history", "-c", str(config)))["monitor"]
+                if any(j["kind"] == "sweep" and j["state"] == "budget" for j in monitor["jobs"]):
+                    break
             time.sleep(0.04)
     finally:
         output = stop_daemon(process)
@@ -983,6 +1009,10 @@ def check_daemon_sweep(guard: Path, config: Path, history: Path) -> str:
         raise AssertionError(f"expected one settled daemon sweep: {state}\n{output}")
     assert_downloads(before, 1, SMOKE_SWEEP_BYTES)
     assert_download_sample(sweeps[0], "sweep", 1, SMOKE_SWEEP_BYTES)
+    assert monitor and monitor["running"], monitor
+    assert any(j["kind"] == "sweep" and j.get("shortfall", 0) > 0 and j.get("next") for j in monitor["jobs"])
+    stopped = json.loads(run_guard(guard, "history", "-c", str(config)))["monitor"]
+    assert not stopped["running"] and all("next" not in j for j in stopped["jobs"])
     return sweeps[0]["scope"]
 
 

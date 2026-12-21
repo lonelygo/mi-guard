@@ -382,3 +382,22 @@ proxy-groups:
 		}
 	}
 }
+
+func TestExitNotificationUpgradeDefaults(t *testing.T) {
+	filename := filepath.Join(t.TempDir(), "guard.yaml")
+	for _, test := range []struct {
+		yaml    string
+		enabled bool
+	}{
+		{"notifications: {enabled: true, summary: false, region: false}", true},
+		{"notifications: {enabled: true, exit_change: false}", false},
+	} {
+		if err := os.WriteFile(filename, []byte(test.yaml), 0600); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := LoadGuard(filename)
+		if err != nil || cfg.Notifications.ExitChange != test.enabled {
+			t.Fatal(cfg.Notifications.ExitChange, err)
+		}
+	}
+}

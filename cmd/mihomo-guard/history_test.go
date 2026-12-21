@@ -323,7 +323,7 @@ groups: [{name: primary, chain: "Exit / JP"}, {name: standalone, mode: selector}
 			t.Errorf("wire keys %v, want %v", actual, want)
 		}
 	}
-	checkKeys(out, "budgetBytes usedBytes pendingBytes cycleStart cycleEnd lastSweep samples groups decisions")
+	checkKeys(out, "budgetBytes usedBytes pendingBytes cycleStart cycleEnd lastSweep samples groups decisions monitor")
 	checkKeys(wire.Samples[0], "time node provider scope kind mbps latencyMS bytes attempts failures error streams requestedBytes target")
 	checkKeys(wire.Groups[0], "name chain configured role node since lastSeen guardSelected longestNode longestSeconds egress longestEgress")
 	checkKeys(wire.Groups[1], "name chain configured role node since lastSeen guardSelected longestNode longestSeconds")

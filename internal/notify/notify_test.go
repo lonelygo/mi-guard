@@ -333,3 +333,19 @@ func assertSameFile(t *testing.T, got, want string) {
 func shellQuote(value string) string {
 	return "'" + strings.ReplaceAll(value, "'", "'\\''") + "'"
 }
+
+func TestExitEventAdmissionAndLink(t *testing.T) {
+	app, output := fakeApp(t)
+	for _, enabled := range []bool{false, true} {
+		sender := New(config.Notifications{Enabled: true, ExitChange: enabled, Helper: app}, "", nil)
+		ok := sender.TrySendEvent("exit", "change", "before to after", "ip-test", nil)
+		sender.Close()
+		if ok != enabled {
+			t.Fatal("wrong admission")
+		}
+	}
+	body, err := os.ReadFile(output)
+	if err != nil || !strings.Contains(string(body), "ip-test") || !strings.Contains(string(body), "exit") {
+		t.Fatal(string(body), err)
+	}
+}

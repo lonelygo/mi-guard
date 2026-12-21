@@ -40,6 +40,7 @@ const usage = `mihomo-guard <command> [-c guard.yaml]
   history       Print recorded usage, samples, selections and decisions (--decision ID for one event)
   scoreboard    Read exit and node scores as JSON or --csv (--days 1..93). --survey -g GROUP checks a direct group
   egress        Observe the public exit IP for a group or node (--list for available routes)
+  exit-map      Read observed exit IPs, latest measurements and changes. --survey -g GROUP runs isolated probes
   map-context   Print read-only map routing, managed-route evidence and decision history as JSON
   map-action    Preview or execute an exact map action as JSON/NDJSON
   flights       Show regional live connections and observed traffic history (--watch to follow)
@@ -164,6 +165,7 @@ func run(ctx context.Context, args []string) error {
 	var watch, connections bool
 	var decisionID string
 	var exits egressOptions
+	var atlas exitMapOptions
 	var scores scoreOptions
 	var mapRange, mapGroup string
 	var mapAction mapActionOptions
@@ -192,6 +194,11 @@ func run(ctx context.Context, args []string) error {
 		fs.StringVar(&scores.group, "group", "", "exact managed selector name")
 		fs.BoolVar(&scores.csv, "csv", false, "export a node summary as CSV instead of JSON")
 		fs.BoolVar(&scores.survey, "survey", false, "check the selected direct group via isolated probes (uses quota; does not change production)")
+	case "exit-map":
+		fs.BoolVar(&atlas.survey, "survey", false, "survey the direct members of one exact group (uses quota)")
+		fs.StringVar(&atlas.group, "g", "", "exact group for a one-time survey")
+		fs.StringVar(&atlas.group, "group", "", "exact group for a one-time survey")
+		fs.StringVar(&atlas.event, "event", "", "include a specific address change")
 	case "egress":
 		fs.BoolVar(&exits.list, "list", false, "list live groups and observable nodes without contacting the trace endpoint")
 		fs.BoolVar(&exits.googleCountry, "google-country", false, "also observe the anonymous Google Terms country on the currently selected exit")
@@ -237,6 +244,9 @@ func run(ctx context.Context, args []string) error {
 	}
 	if cmd == "egress" {
 		return writeEgress(ctx, os.Stdout, path, exits)
+	}
+	if cmd == "exit-map" {
+		return writeExitMap(ctx, os.Stdout, path, atlas)
 	}
 	if cmd == "map-context" {
 		return writeMapContext(ctx, os.Stdout, path, mapRange, mapGroup, time.Now())

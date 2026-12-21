@@ -10,6 +10,8 @@ final class DashboardController: ObservableObject {
     @Published private(set) var loading = false
     @Published private(set) var configURL: URL?
     @Published private(set) var requestedDecisionID: String?
+    @Published var showExitMap = false
+    @Published var requestedExitID: String?
     @Published private(set) var notificationRecords: [NotificationRecord] = []
     @Published private(set) var selectedNotificationID: String?
     @Published private(set) var notificationProblem: String?
@@ -17,6 +19,7 @@ final class DashboardController: ObservableObject {
 
     let readerURL: URL
     let scores = ExitScoreController()
+    let exitMap = ExitMapController()
     let exitInspector: ExitInspectorController
     private let preferences: UserDefaults
     private let notificationInbox: NotificationInboxStore
@@ -67,15 +70,20 @@ final class DashboardController: ObservableObject {
             stop()
             exitInspector.reset()
             scores.reset()
+            exitMap.reset()
             snapshot = nil
             problem = nil
             configURL = source
             requestedDecisionID = nil
+            requestedExitID = nil
         }
         refresh()
     }
 
     func refresh() {
+        if section == .flights && showExitMap && requestedExitID == nil {
+            exitMap.refreshVisible(ExitProbeSource(readerURL: readerURL, configURL: configURL))
+        }
         if section == .scores { scores.open(ExitProbeSource(readerURL: readerURL, configURL: configURL)) }
         guard !loading else { return }
         let task = Process()
@@ -163,12 +171,18 @@ final class DashboardController: ObservableObject {
 
     func focusNotification(_ id: String) {
         refreshNotifications()
-        selectedNotificationID = notificationRecords.contains { $0.id == id } ? id : nil
+        let record = notificationRecords.first { $0.id == id }
+        selectedNotificationID = record?.id
+        if let record, record.kind == "exit", record.decisionID != nil {
+            openNotificationDestination(record)
+            return
+        }
         section = .notifications
     }
 
     func focusNotification(_ record: NotificationRecord) {
         observeNotification(record, select: true)
+        if record.kind == "exit", record.decisionID != nil { openNotificationDestination(record) }
     }
 
     func toggleNotification(_ id: String) {
@@ -179,7 +193,12 @@ final class DashboardController: ObservableObject {
         if let path = record.configPath {
             useConfig(URL(fileURLWithPath: path), remember: false)
         }
-        if let decisionID = record.decisionID {
+        if record.kind == "exit", let id = record.decisionID {
+            clearDecisionFocus()
+            requestedExitID = id
+            showExitMap = true
+            section = .flights
+        } else if let decisionID = record.decisionID {
             focusDecision(decisionID)
         } else {
             clearDecisionFocus()

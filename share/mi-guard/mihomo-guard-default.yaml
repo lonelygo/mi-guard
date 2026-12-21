@@ -83,6 +83,7 @@ notifications:
   summary: true              # 全组扫描结束后发送一条摘要。
   switch: true               # 发送实际换线结果。
   region: true               # 发送地区异常和恢复通知。
+  exit_change: true          # 同一节点的出口 IP 变更时发送合并通知，关闭后仍保留本地事件。
   helper: auto               # 自动找到安装包、源码构建或用户 Applications 下的助手，也可指定 .app 或可执行文件路径。
 
 # 省略 groups 会使用下面两个默认链式示例。显式提供 groups 会替换整个列表。

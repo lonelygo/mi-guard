@@ -113,6 +113,12 @@ func (s *Store) RecordExitFrom(ctx context.Context, observation ExitObservation,
 		if err := ensureScores(ctx, db, s.now()); err != nil {
 			return err
 		}
+		// Compare the verified physical member across direct and front aliases.
+		// A chain's final address belongs to its own path.
+		previous, err := readExitRows(ctx, db, " WHERE e.node=? AND e.chain=? ORDER BY e.at_ns DESC LIMIT 1", observation.Node, observation.Chain)
+		if err != nil {
+			return err
+		}
 		query := "INSERT INTO exit_observations(group_name, chain, node, at_ns, ip, country, colo, warp) " +
 			"VALUES(?, ?, ?, ?, ?, ?, ?, ?) " +
 			"ON CONFLICT(group_name, chain, node) DO UPDATE SET " +
@@ -135,7 +141,13 @@ func (s *Store) RecordExitFrom(ctx context.Context, observation ExitObservation,
 				return err
 			}
 		}
-		return insertScore(db, scoreExit(observation, source), s.now())
+		if err := insertScore(db, scoreExit(observation, source), s.now()); err != nil {
+			return err
+		}
+		if len(previous) == 1 {
+			return journalExitChange(db, ExitChangeMember{Previous: previous[0], Current: observation, Source: source}, s.now())
+		}
+		return nil
 	})
 }
 
@@ -196,6 +208,10 @@ func (s *Store) LatestExits(ctx context.Context) ([]ExitObservation, error) {
 }
 
 func readLatestExits(ctx context.Context, db *C.sqlite3) ([]ExitObservation, error) {
+	return readExitRows(ctx, db, " ORDER BY e.group_name, e.chain, e.node")
+}
+
+func readExitRows(ctx context.Context, db *C.sqlite3, tail string, args ...any) ([]ExitObservation, error) {
 	hasTable, err := analyticsTableExists(db, "exit_observations")
 	if err != nil || !hasTable {
 		return nil, err
@@ -212,11 +228,14 @@ func readLatestExits(ctx context.Context, db *C.sqlite3) ([]ExitObservation, err
 	} else {
 		query += " FROM exit_observations AS e"
 	}
-	stmt, err := prepare(db, query+" ORDER BY e.group_name, e.chain, e.node")
+	stmt, err := prepare(db, query+tail)
 	if err != nil {
 		return nil, err
 	}
 	defer C.sqlite3_finalize(stmt)
+	if err := bind(stmt, args...); err != nil {
+		return nil, err
+	}
 	result := make([]ExitObservation, 0)
 	for {
 		if err := ctx.Err(); err != nil {

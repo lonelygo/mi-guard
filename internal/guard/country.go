@@ -88,7 +88,7 @@ func (r *Runner) observeCountry(ctx context.Context, group config.Group, current
 }
 
 func (r *Runner) inspectCountry(ctx context.Context, group config.Group, current, node string, final bool, source string) (history.ExitObservation, error) {
-	target := ExitTarget{Group: group.Name, Current: current}
+	target := ExitTarget{Group: group.Name, Current: current, survey: source == history.ScoreSurvey}
 	if final {
 		if group.Chain == "" || node != current {
 			return history.ExitObservation{}, ErrExitConfiguration

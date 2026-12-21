@@ -54,3 +54,13 @@ func (s *Store) addPulse(context.Context, time.Time, ScorePulse) error {
 func (s *Store) Scores(context.Context, time.Time, time.Time) (ScoreHistory, error) {
 	return ScoreHistory{}, ErrAnalyticsUnavailable
 }
+func (s *Store) ExitChanges(context.Context, string) ([]ExitChange, error) {
+	return nil, ErrAnalyticsUnavailable
+}
+func (s *Store) DueExitChanges(context.Context) ([]ExitChange, error) {
+	return nil, ErrAnalyticsUnavailable
+}
+func (s *Store) ClaimExitChange(context.Context, string) (bool, error) {
+	return false, ErrAnalyticsUnavailable
+}
+func (s *Store) RetryExitChange(context.Context, string) error { return ErrAnalyticsUnavailable }

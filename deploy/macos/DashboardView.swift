@@ -133,8 +133,15 @@ struct DashboardView: View {
             DashboardSidebar(controller: controller, showSettings: showSettings)
             Divider()
             if controller.section == .flights {
-                FlightPanel(reader: controller.readerURL, configURL: controller.configURL)
-                    .id(controller.configURL)
+                if controller.showExitMap {
+                    ExitMapView(source: ExitProbeSource(readerURL: controller.readerURL, configURL: controller.configURL),
+                                exitMode: $controller.showExitMap, requestedID: $controller.requestedExitID,
+                                controller: controller.exitMap)
+                        .id(controller.configURL)
+                } else {
+                    FlightPanel(reader: controller.readerURL, configURL: controller.configURL, exitMode: $controller.showExitMap)
+                        .id(controller.configURL)
+                }
             } else if controller.section == .scores {
                 ExitScoreView(controller: controller.scores, source: ExitProbeSource(readerURL: controller.readerURL, configURL: controller.configURL))
                     .id(controller.configURL)
@@ -288,6 +295,7 @@ private struct DashboardPage: View {
                                                   decisions: snapshot.decisionHistory,
                                                   onSelections: { navigate(.selections) }, onDecision: focusDecision)
                                 BudgetSummary(snapshot: snapshot, history: history)
+                                if let monitor = snapshot.monitor { MonitorStatusView(monitor: monitor) }
                             } else if !history.routes.isEmpty {
                                 RouteBrowser(history: history, routes: history.routes.filter { $0.matches(query) },
                                             selected: selection?.route, search: $search, choose: selectRoute)

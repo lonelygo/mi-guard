@@ -52,6 +52,7 @@ func (r *Runner) Daemon(ctx context.Context) error {
 	for _, group := range r.Cfg.Groups {
 		runtime.groups[group.Name] = &groupRuntime{countryWake: make(chan struct{}, 1)}
 	}
+	r.recordJob(ctx, history.JobStatus{Kind: "start", Group: "*", State: "ok"})
 
 	for _, group := range r.Cfg.Groups {
 		runtime.wg.Add(1)
@@ -61,7 +62,8 @@ func (r *Runner) Daemon(ctx context.Context) error {
 			go runtime.countryLoop(ctx, group)
 		}
 	}
-	runtime.wg.Add(3)
+	runtime.wg.Add(4)
+	go runtime.exitEventLoop(ctx)
 	go runtime.fullScanLoop(ctx)
 	go runtime.activeScanLoop(ctx)
 	go runtime.geoLoop(ctx)
@@ -100,6 +102,7 @@ func (d *daemonRuntime) heartbeatLoop(ctx context.Context, group config.Group) {
 func (d *daemonRuntime) heartbeat(ctx context.Context, group config.Group) error {
 	proxy, err := d.stableProxy(ctx, group.Name)
 	if err != nil {
+		d.recordPulseFailure(ctx, group, "route")
 		return err
 	}
 	manual := d.observe(group.Name, proxy.Now)
@@ -125,6 +128,7 @@ func (d *daemonRuntime) heartbeat(ctx context.Context, group config.Group) error
 	if delayErr != nil {
 		sample.Failures = 1
 		sample.Error = delayErr.Error()
+		d.recordPulseFailure(ctx, group, "failed")
 	}
 	if recordErr := d.runner.Store.Record(ctx, sample); recordErr != nil {
 		d.runner.logWarn("record heartbeat failed", "group", group.Name, "error", recordErr)
@@ -222,12 +226,17 @@ func (d *daemonRuntime) runFullScan(ctx context.Context, groups []config.Group) 
 	var measuredBytes int64
 	var measured, attempted int
 	started := false
+	var nextScan time.Time
 	for _, group := range groups {
 		if ctx.Err() != nil {
 			return
 		}
+		failed := func(reason string) {
+			d.runner.recordJob(ctx, history.JobStatus{Group: group.Name, Kind: "sweep", State: reason, Next: nextScan})
+		}
 		proxy, err := d.stableProxy(ctx, group.Name)
 		if err != nil {
+			failed("route")
 			d.runner.logWarn("read group before sweep failed", "group", group.Name, "error", err)
 			summaries = append(summaries, group.Name+"：无法读取当前节点")
 			continue
@@ -235,30 +244,38 @@ func (d *daemonRuntime) runFullScan(ctx context.Context, groups []config.Group) 
 		d.observe(group.Name, proxy.Now)
 		before, err := d.runner.Store.Snapshot(ctx)
 		if err != nil {
+			failed("history")
 			d.runner.logWarn("read history before sweep failed", "group", group.Name, "error", err)
 			summaries = append(summaries, group.Name+"：无法读取测速历史")
 			continue
 		}
 		candidates, err := d.candidates(ctx, group.Name)
 		if err != nil {
+			failed("candidates")
 			d.runner.logWarn("list sweep candidates failed", "group", group.Name, "error", err)
 			summaries = append(summaries, group.Name+"：没有可测速候选")
 			continue
 		}
 		gate, err := d.runner.GroupLatencyGate(group.Name)
 		if err != nil {
+			failed("history")
 			d.runner.logWarn("read latency baseline before sweep failed", "group", group.Name, "error", err)
 			summaries = append(summaries, group.Name+"：无法读取延迟历史")
 			continue
 		}
 		if !started {
-			if markErr := d.runner.Store.MarkSweep(ctx, time.Now().UTC()); markErr != nil {
+			at := time.Now().UTC()
+			if markErr := d.runner.Store.MarkSweep(ctx, at); markErr != nil {
+				failed("history")
 				d.runner.logWarn("record full-sweep cadence failed", "error", markErr)
 				return
 			}
+			nextScan = at.Add(d.runner.Cfg.Schedule.FullInterval)
 			started = true
 		}
+		d.runner.recordJob(ctx, history.JobStatus{Group: group.Name, Kind: "sweep", State: "running", Total: len(candidates), Next: nextScan})
 		fresh, downloads, err := d.sweepGroup(ctx, group, candidates, round)
+		d.runner.recordSpeedJob(ctx, "sweep", group.Name, fresh, len(candidates), err, nextScan)
 		if scoreErr := d.runner.Store.RecordSweeps(ctx, group.Name, fresh); scoreErr != nil {
 			d.runner.logWarn("record sweep scores failed", "group", group.Name, "error", scoreErr)
 		}
@@ -346,6 +363,11 @@ func (d *daemonRuntime) geoLoop(ctx context.Context) {
 }
 
 func (d *daemonRuntime) runActiveCheck(ctx context.Context, group config.Group, round map[string]model.Sample) {
+	var measured []model.Sample
+	var problem error
+	defer func() {
+		d.runner.recordSpeedJob(ctx, "quick", group.Name, measured, 1, problem, time.Now().Add(d.runner.Cfg.Schedule.ActiveInterval))
+	}()
 	proxy, err := d.stableProxy(ctx, group.Name)
 	if err != nil {
 		d.runner.logWarn("read active group failed", "group", group.Name, "error", err)
@@ -363,11 +385,13 @@ func (d *daemonRuntime) runActiveCheck(ctx context.Context, group config.Group, 
 		return
 	}
 	sample, _, err := d.roundMeasurement(ctx, group, proxy.Now, "quick", d.runner.Cfg.Speed.QuickBytes, round)
+	problem = err
 	if err != nil {
 		d.runner.logWarn("active speed check failed", "group", group.Name, "node", proxy.Now, "error", err)
 		return
 	}
-	d.considerSlow(ctx, group, proxy.Now, []model.Sample{sample}, snapshot.Samples, gate)
+	measured = []model.Sample{sample}
+	d.considerSlow(ctx, group, proxy.Now, measured, snapshot.Samples, gate)
 }
 
 func (d *daemonRuntime) considerSlow(ctx context.Context, group config.Group, current string, fresh, past []model.Sample, gate policy.LatencyGate) {

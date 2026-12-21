@@ -14,6 +14,7 @@ private struct DashboardWindowTests {
         let suite = "com.lonelygo.mi-guard.test.\(UUID().uuidString)"
         let preferences = UserDefaults(suiteName: suite)!
         defer { preferences.removePersistentDomain(forName: suite) }
+        try testExitMap(in: temp, preferences: preferences)
         try await testExitInspectorController()
         precondition(FlightAppearanceChoice.stored(in: preferences) == .automatic)
         precondition(FlightAppearanceChoice.automatic.usesDracula(colorScheme: .dark))

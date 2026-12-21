@@ -22,6 +22,7 @@ import (
 // be inspected through a pinned loopback listener or the isolated benchmark
 // selector.
 type ExitTarget struct {
+	survey  bool
 	Group   string
 	Chain   string
 	Current string
@@ -323,7 +324,8 @@ func (r *Runner) readDirectExit(ctx context.Context, target ExitTarget, node str
 			return err
 		}
 		selector, ok := inventory[target.Group]
-		if !ok || selector.Type != "Selector" || !slices.Contains(selector.All, node) {
+		automatic := target.survey && selector.Type == "URLTest"
+		if !ok || (selector.Type != "Selector" && !automatic) || !slices.Contains(selector.All, node) {
 			return fmt.Errorf("live group %s no longer contains %s", model.QuoteName(target.Group), model.QuoteName(node))
 		}
 		candidate, ok := inventory[node]
@@ -339,12 +341,12 @@ func (r *Runner) readDirectExit(ctx context.Context, target ExitTarget, node str
 		if err != nil {
 			return errors.Join(ErrExitConfiguration, fmt.Errorf("read serving core routing metadata: %w", err))
 		}
-		if proxyURL, found := localListenerURL(coreFile, target.Group); found && observingCurrent {
+		if proxyURL, found := localListenerURL(coreFile, target.Group); found && observingCurrent && !automatic {
 			observation, err = inspect(proxyURL, target.Group, node)
 			if err != nil {
 				return errors.Join(ErrExitUnavailable, err)
 			}
-			if err := r.verifyDirectExit(ctx, target.Group, selector.Now, candidate); err != nil {
+			if err := r.verifyDirectExit(ctx, target.Group, selector, candidate); err != nil {
 				return err
 			}
 			return nil
@@ -398,7 +400,7 @@ func (r *Runner) readDirectExit(ctx context.Context, target ExitTarget, node str
 		if err != nil || selected.Now != node {
 			return errors.Join(ErrExitChanged, err)
 		}
-		return r.verifyDirectExit(ctx, target.Group, selector.Now, candidate)
+		return r.verifyDirectExit(ctx, target.Group, selector, candidate)
 	})
 	if err != nil {
 		return history.ExitObservation{}, err
@@ -406,13 +408,13 @@ func (r *Runner) readDirectExit(ctx context.Context, target ExitTarget, node str
 	return observation, nil
 }
 
-func (r *Runner) verifyDirectExit(ctx context.Context, group, current string, before model.Proxy) error {
+func (r *Runner) verifyDirectExit(ctx context.Context, group string, original, before model.Proxy) error {
 	inventory, err := r.Core.Inventory(ctx)
 	if err != nil {
 		return errors.Join(ErrExitChanged, err)
 	}
 	selector, member := inventory[group], inventory[before.Name]
-	if selector.Type != "Selector" || selector.Now != current || !slices.Contains(selector.All, before.Name) ||
+	if selector.Type != original.Type || selector.Now != original.Now || !slices.Contains(selector.All, before.Name) ||
 		!physical(member) || member.Dialer != "" || member.Type != before.Type || member.Provider != before.Provider {
 		return ErrExitChanged
 	}

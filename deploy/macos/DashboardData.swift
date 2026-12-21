@@ -17,6 +17,7 @@ struct DashboardSnapshot: Decodable, Sendable {
     var egressWarning: String? = nil
     // Older helpers always enforced the configured cap.
     var allowOverBudget: Bool? = nil
+    var monitor: DashboardMonitor? = nil
 
     var budgetPolicyLabel: String {
         if allowOverBudget == true { return "允许超额" }
@@ -159,6 +160,81 @@ struct LedgerGroup: Decodable, Hashable, Sendable {
 
 enum LedgerGroupRole: String, Decodable, Hashable, Sendable {
     case managed, follower, observed
+}
+
+struct DashboardMonitor: Decodable, Sendable {
+    let running, readError: Bool?
+    let jobs: [Job]
+
+    struct Job: Decodable, Sendable, Identifiable {
+        let kind, group, state: String
+        let chain, country, expected: String?
+        let at, next, lastValid: Date?
+        let count, total: Int?
+        let shortfall: Int64?
+        let overdue: Bool?
+
+        var id: String { [kind, group, chain ?? ""].joined(separator: "\0") }
+        var title: String {
+            switch kind {
+            case "heartbeat": return "心跳"
+            case "quick": return "快筛"
+            case "sweep": return "完整扫描"
+            case "google": return chain == nil ? "Google 直出" : "Google 链尾"
+            default: return kind
+            }
+        }
+        var result: String {
+            switch state {
+            case "ok":
+                if let country { return country }
+                if let total, total > 1 { return "\(count ?? 0)/\(total) 成功" }
+                return "正常"
+            case "mismatch": return "\(country ?? "未知")，预期 \(expected ?? "未知")"
+            case "failed": return "失败"
+            case "partial": return "\(count ?? 0)/\(total ?? 0) 成功"
+            case "unknown": return "未确认"
+            case "timeout": return "超时"
+            case "rate_limited": return "限流"
+            case "route": return "路径未确认"
+            case "history": return "账本不可用"
+            case "candidates": return "候选不可用"
+            case "interrupted": return "扫描中断"
+            case "network": return "网络异常"
+            case "format": return "解析失败"
+            case "http": return "请求失败"
+            case "budget": return "额度不足"
+            case "running": return "扫描中"
+            case "waiting": return "待记录"
+            default: return "未确认"
+            }
+        }
+        var needsAttention: Bool {
+            overdue == true || (shortfall ?? 0) > 0 || !["ok", "running", "waiting"].contains(state)
+        }
+    }
+
+    var summary: String {
+        if running == false { return "后台未运行，记录已停止更新" }
+        if readError == true || running == nil { return "无法读取完整状态" }
+        let beats = jobs.filter { $0.kind == "heartbeat" }
+        let ok = beats.filter { $0.state == "ok" && !$0.needsAttention }.count
+        var parts = ["心跳 \(ok)/\(beats.count)"]
+        let issues = jobs.filter(\.needsAttention)
+        if issues.contains(where: { ($0.shortfall ?? 0) > 0 || $0.state == "budget" }) {
+            parts.append("额度不足")
+        }
+        let late = issues.filter { $0.overdue == true }.count
+        if late > 0 { parts.append("\(late) 项逾期") }
+        let region = issues.filter { $0.kind == "google" && $0.state == "mismatch" }.count
+        if region > 0 { parts.append("\(region) 条地区异常") }
+        if issues.isEmpty {
+            parts.append(jobs.contains { $0.state == "waiting" } ? "等待巡检记录" : "后台运行中")
+        } else if parts.count == 1 {
+            parts.append("\(issues.count) 项需关注")
+        }
+        return parts.joined(separator: " · ")
+    }
 }
 
 struct ExitObservation: Decodable, Hashable, Sendable {

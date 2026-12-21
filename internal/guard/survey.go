@@ -32,6 +32,11 @@ func (r *Runner) Survey(ctx context.Context, group config.Group) (SurveyResult, 
 	if err != nil {
 		return result, err
 	}
+	return r.surveyNodes(ctx, group, target)
+}
+
+func (r *Runner) surveyNodes(ctx context.Context, group config.Group, target ExitTarget) (SurveyResult, error) {
+	var result SurveyResult
 	nodes := target.Nodes
 	if group.Exclude != "" {
 		exclude, err := regexp.Compile(group.Exclude)

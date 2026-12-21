@@ -20,6 +20,7 @@ import (
 )
 
 type DashboardSnapshot struct {
+	Monitor          *monitorSnapshot   `json:"monitor,omitempty"`
 	BudgetBytes      int64              `json:"budgetBytes"`
 	AllowOverBudget  bool               `json:"allowOverBudget,omitempty"`
 	UsedBytes        int64              `json:"usedBytes"` // Includes pending reservations.
@@ -109,6 +110,7 @@ func writeDashboardHistoryForDecision(out io.Writer, path, decisionID string) er
 			dashboardCountryWatches(cfg, result.Groups, past.Selections, watches)
 		}
 	}
+	result.Monitor = dashboardMonitor(cfg, store, past, time.Now(), result.Groups)
 	if !past.LastSweep.IsZero() {
 		result.LastSweep = &past.LastSweep
 	}

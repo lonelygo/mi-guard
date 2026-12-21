@@ -110,7 +110,11 @@ private struct NotificationRecordCard: View {
                     .font(.caption).flightSecondaryText()
                     if record.decisionID != nil {
                         Button(action: openDestination) {
-                            Label("查看此次线路选用", systemImage: "arrow.triangle.branch")
+                            if record.kind == "exit" {
+                                Label("在地图查看此次变更", systemImage: "map")
+                            } else {
+                                Label("查看此次线路选用", systemImage: "arrow.triangle.branch")
+                            }
                         }
                         .controlSize(.small)
                     }
@@ -131,6 +135,7 @@ private struct NotificationRecordCard: View {
     private var symbol: String {
         switch record.kind {
         case "switch": return "arrow.triangle.branch"
+        case "exit": return "arrow.left.arrow.right.circle"
         case "region": return "globe"
         case "summary": return "checkmark.circle"
         default: return "bell"

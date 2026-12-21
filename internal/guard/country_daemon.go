@@ -54,6 +54,12 @@ func (d *daemonRuntime) countryLoop(ctx context.Context, group config.Group) {
 		delay := d.runner.Cfg.Schedule.GoogleRetry
 		if err != nil || proxy.Now == "" {
 			d.runner.logWarn("read selector for country check failed", "group", group.Name, "error", err)
+			unavailable := history.JobStatus{Kind: "google", Group: group.Name, State: "route", Expected: group.GoogleCountry, Next: time.Now().Add(delay)}
+			d.runner.recordJob(ctx, unavailable)
+			if group.Chain != "" {
+				unavailable.Chain = group.Chain
+				d.runner.recordJob(ctx, unavailable)
+			}
 		} else {
 			d.observe(group.Name, proxy.Now)
 			d.mu.Lock()
@@ -138,6 +144,16 @@ func (d *daemonRuntime) checkCurrentCountry(ctx context.Context, group config.Gr
 		observation.Google = unknownCountry("route")
 	}
 	google := observation.Google
+	if google == nil {
+		google = unknownCountry("unknown")
+	}
+	defer func() {
+		state := w.last
+		if state == "" {
+			state = "ok"
+		}
+		r.recordJob(ctx, history.JobStatus{Kind: "google", Group: group.Name, Chain: chain, Node: node, At: google.At, State: state, Country: google.Country, Expected: group.GoogleCountry, Next: w.next})
+	}()
 	if err != nil || observation.Group == "" {
 		if e := r.Store.RecordRegionOnly(ctx, group.Name, chain, node, history.ScoreCurrent, *google); e != nil {
 			r.logWarn("record unconfirmed country failed", "group", group.Name, "error", e)
@@ -150,7 +166,11 @@ func (d *daemonRuntime) checkCurrentCountry(ctx context.Context, group config.Gr
 		return
 	}
 	if google.Status != history.GoogleRegionObserved {
-		w.schedule(r.Cfg.Schedule, google.Reason, time.Now())
+		reason := google.Reason
+		if reason == "" {
+			reason = "unknown"
+		}
+		w.schedule(r.Cfg.Schedule, reason, time.Now())
 		r.logWarn("Google country unconfirmed", "group", group.Name, "chain", chain, "node", node, "reason", google.Reason)
 		if w.failures >= 2 || google.Reason == "budget" {
 			r.countryAlert(ctx, group, chain, "unknown", google.At, "当前线路的 Google 地区暂时无法确认，已保留原选择。", "", false)

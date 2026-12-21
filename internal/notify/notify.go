@@ -161,6 +161,8 @@ func (s *Sender) allowed(kind string) bool {
 		return s.config.Switch
 	case "region":
 		return s.config.Region
+	case "exit":
+		return s.config.ExitChange
 	default:
 		return true
 	}

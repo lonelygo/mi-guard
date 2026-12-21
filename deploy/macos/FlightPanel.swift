@@ -340,13 +340,26 @@ final class FlightPanelController: ObservableObject {
     }
 }
 
+struct FlightLayerPicker: View {
+    @Binding var exitMode: Bool
+
+    var body: some View {
+        Picker("地图内容", selection: $exitMode) {
+            Text("线路流量").tag(false)
+            Text("出口 IP").tag(true)
+        }.labelsHidden().pickerStyle(.segmented).frame(width: 158)
+    }
+}
+
 struct FlightPanel: View {
     let configURL: URL?
+    private var exitMode: Binding<Bool>?
     @SwiftUI.StateObject private var controller: FlightPanelController
     @SwiftUI.State private var showingGeoInfo = false
 
-    init(reader: URL, configURL: URL?) {
+    init(reader: URL, configURL: URL?, exitMode: Binding<Bool>? = nil) {
         self.configURL = configURL
+        self.exitMode = exitMode
         _controller = SwiftUI.StateObject(wrappedValue: FlightPanelController(reader: reader, configURL: configURL))
     }
 
@@ -408,6 +421,7 @@ struct FlightPanel: View {
         let sample = controller.sampleState(at: date)
         return HStack(spacing: 12) {
             Text("飞行地图").font(.system(size: 26, weight: .semibold)).accessibilityAddTraits(.isHeader)
+            if let exitMode { FlightLayerPicker(exitMode: exitMode) }
             Spacer()
             if controller.connecting { ProgressView().controlSize(.small).accessibilityLabel("正在连接线路数据") }
             if let notice = controller.data?.geoNotice {
