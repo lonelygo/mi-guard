@@ -54,27 +54,29 @@ type LedgerSample struct {
 }
 
 type LedgerGroup struct {
-	Control            *history.Control                 `json:"control,omitempty"`
-	FollowGroup        string                           `json:"followGroup,omitempty"`
-	Exclude            string                           `json:"excludeRegex,omitempty"`
-	ProbeOnly          bool                             `json:"probeOnly,omitempty"`
-	ManualBandwidthPct float64                          `json:"manualBandwidthPct,omitempty"`
-	ManualLatencyPct   float64                          `json:"manualLatencyPct,omitempty"`
-	Name               string                           `json:"name"`
-	Chain              string                           `json:"chain"`
-	Configured         bool                             `json:"configured"` // Backward-compatible managed-group flag.
-	Role               string                           `json:"role"`       // managed, follower or observed.
-	Node               string                           `json:"node"`       // Last recorded selection, as of LastSeen.
-	Since              *time.Time                       `json:"since"`
-	LastSeen           *time.Time                       `json:"lastSeen"`
-	GuardSelected      bool                             `json:"guardSelected"`
-	LongestNode        string                           `json:"longestNode"`
-	LongestSeconds     float64                          `json:"longestSeconds"`
-	Egress             *history.ExitObservation         `json:"egress,omitempty"`
-	LongestEgress      *history.ExitObservation         `json:"longestEgress,omitempty"`
-	ExpectedCountry    string                           `json:"expectedCountry,omitempty"`
-	MemberGoogle       *history.GoogleRegionObservation `json:"memberGoogle,omitempty"`
-	FinalGoogle        *history.GoogleRegionObservation `json:"finalGoogle,omitempty"`
+	IPAffinity              string                           `json:"ipAffinity,omitempty"`
+	IPAffinityMaxAgeSeconds float64                          `json:"ipAffinityMaxAgeSeconds,omitempty"`
+	Control                 *history.Control                 `json:"control,omitempty"`
+	FollowGroup             string                           `json:"followGroup,omitempty"`
+	Exclude                 string                           `json:"excludeRegex,omitempty"`
+	ProbeOnly               bool                             `json:"probeOnly,omitempty"`
+	ManualBandwidthPct      float64                          `json:"manualBandwidthPct,omitempty"`
+	ManualLatencyPct        float64                          `json:"manualLatencyPct,omitempty"`
+	Name                    string                           `json:"name"`
+	Chain                   string                           `json:"chain"`
+	Configured              bool                             `json:"configured"` // Backward-compatible managed-group flag.
+	Role                    string                           `json:"role"`       // managed, follower or observed.
+	Node                    string                           `json:"node"`       // Last recorded selection, as of LastSeen.
+	Since                   *time.Time                       `json:"since"`
+	LastSeen                *time.Time                       `json:"lastSeen"`
+	GuardSelected           bool                             `json:"guardSelected"`
+	LongestNode             string                           `json:"longestNode"`
+	LongestSeconds          float64                          `json:"longestSeconds"`
+	Egress                  *history.ExitObservation         `json:"egress,omitempty"`
+	LongestEgress           *history.ExitObservation         `json:"longestEgress,omitempty"`
+	ExpectedCountry         string                           `json:"expectedCountry,omitempty"`
+	MemberGoogle            *history.GoogleRegionObservation `json:"memberGoogle,omitempty"`
+	FinalGoogle             *history.GoogleRegionObservation `json:"finalGoogle,omitempty"`
 }
 
 func writeDashboardHistory(out io.Writer, path string) error {
@@ -196,6 +198,10 @@ func dashboardGroups(cfg config.Config, selections map[string]history.SelectionT
 		included[g.Name] = true
 		row := dashboardGroup(g.Name, g.Chain, dashboardRoleManaged, selections[g.Name], byIdentity)
 		row.ExpectedCountry = g.GoogleCountry
+		if anchor := g.AffinityGroup(); anchor != "" {
+			row.IPAffinity = dashboardLabel(anchor)
+			row.IPAffinityMaxAgeSeconds = cfg.Selection.IPAffinityMaxAge.Seconds()
+		}
 		row.FollowGroup = dashboardLabel(cfg.Selection.Follower(g))
 		row.Exclude = g.Exclude
 		row.ProbeOnly = row.Node != "" && g.Excluded(selections[g.Name].Node)

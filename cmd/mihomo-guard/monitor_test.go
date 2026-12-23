@@ -9,6 +9,31 @@ import (
 	"github.com/lonelygo/mi-guard/internal/history"
 )
 
+func TestMonitorShowsOnlyScheduledStabilityAndActualAffinity(t *testing.T) {
+	cfg := config.Config{Groups: []config.Group{
+		{Name: "US", Mode: config.GroupModeSelector, IPAffinity: "Stable"},
+		{Name: "Stable", Mode: config.GroupModeSelector, IPAffinity: "current"},
+	}, LongConnection: config.LongConnection{Interval: 12 * time.Hour, Groups: []string{"Stable"}},
+		Selection: config.Selection{IPAffinityMaxAge: 30 * time.Minute}}
+	groups := dashboardGroups(cfg, nil, nil)
+	if len(groups) != 2 || groups[0].IPAffinity != "Stable" || groups[1].IPAffinity != "Stable" || groups[1].IPAffinityMaxAgeSeconds != 1800 {
+		t.Fatal(groups)
+	}
+	m := dashboardMonitor(cfg, history.New(t.TempDir()+"/h", 5, 1), history.Snapshot{}, time.Now(), groups)
+	count := 0
+	for _, j := range m.Jobs {
+		if j.Kind == "stability" {
+			if j.Group != "Stable" {
+				t.Fatal(j)
+			}
+			count++
+		}
+	}
+	if count != 1 {
+		t.Fatal(m.Jobs)
+	}
+}
+
 func TestMonitorShowsLiveHeartbeatWhileBudgetBlocksGoogle(t *testing.T) {
 	now := time.Now().UTC()
 	cfg := config.Config{Groups: []config.Group{{Name: "US", Mode: "selector", GoogleCountry: "US"}},

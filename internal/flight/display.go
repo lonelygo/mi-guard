@@ -51,6 +51,9 @@ func (m *Monitor) Display(ctx context.Context, store *history.Store, w io.Writer
 	var historyError string
 	var refreshed time.Time
 	for {
+		if session != nil {
+			session.exits.refresh(ctx, store, m.directGroups, time.Now())
+		}
 		f := m.frame(ctx, session)
 		now := f.GeneratedAt
 		if ctx.Err() != nil {

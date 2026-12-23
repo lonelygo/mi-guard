@@ -2,6 +2,7 @@ package config
 
 import (
 	"math"
+	"slices"
 	"time"
 )
 
@@ -13,11 +14,17 @@ const (
 )
 
 type LongConnection struct {
+	Groups       []string      `yaml:"groups"`
 	Interval     time.Duration `yaml:"interval"`
 	Idle         time.Duration `yaml:"idle"`
 	Timeout      time.Duration `yaml:"timeout"`
 	PingInterval time.Duration `yaml:"ping_interval"`
 	Targets      []string      `yaml:"targets"`
+}
+
+// Scheduled limits periodic idle tests only. Interactive probes remain available in all managed groups.
+func (l LongConnection) Scheduled(group string) bool {
+	return l.Interval > 0 && (len(l.Groups) == 0 || slices.Contains(l.Groups, group))
 }
 
 type AppWatch struct {
@@ -85,6 +92,7 @@ func (s Speed) ReservationLimit() int64 {
 }
 
 type Selection struct {
+	IPAffinityMaxAge     time.Duration     `yaml:"ip_affinity_max_age"`
 	ManualBandwidthPct   float64           `yaml:"manual_bandwidth_pct"`
 	ManualLatencyPct     float64           `yaml:"manual_latency_pct"`
 	SevereDropPct        float64           `yaml:"severe_drop_pct"`
@@ -147,6 +155,7 @@ type Notifications struct {
 	Helper     string `yaml:"helper"`
 }
 type Group struct {
+	IPAffinity    string  `yaml:"ip_affinity"`
 	Follow        string  `yaml:"follow_group"`
 	Name          string  `yaml:"name"`
 	Mode          string  `yaml:"mode"`
@@ -158,6 +167,14 @@ type Group struct {
 	Exclude       string  `yaml:"exclude_regex"`
 	MinMbps       float64 `yaml:"min_mbps"`
 	GoogleCountry string  `yaml:"-"`
+}
+
+// AffinityGroup is a read-only reference, never a selector to write.
+func (g Group) AffinityGroup() string {
+	if g.IPAffinity == "current" {
+		return g.Name
+	}
+	return g.IPAffinity
 }
 
 // ProbeTarget is the live Mihomo route to verify after a selection.

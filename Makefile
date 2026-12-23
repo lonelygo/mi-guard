@@ -46,7 +46,7 @@ test-macos-dashboard: cli
 	"$(BUILD_DIR)/dashboard-window-tests" "$(abspath $(BUILD_DIR)/mihomo-guard)"
 	xcrun swiftc -warnings-as-errors $(SWIFT_FLAGS) deploy/macos/FlightMapData.swift deploy/macos/FlightMapGeometry.swift deploy/macos/FlightNaturalEarth.swift tests/flight_map.swift -o "$(BUILD_DIR)/flight-map-tests"
 	"$(BUILD_DIR)/flight-map-tests"
-	xcrun swiftc -warnings-as-errors $(SWIFT_FLAGS) deploy/macos/FlightMapData.swift tests/flight_audit.swift -o "$(BUILD_DIR)/flight-audit-tests"
+	xcrun swiftc -warnings-as-errors $(SWIFT_FLAGS) deploy/macos/FlightMapData.swift deploy/macos/FlightAppRoutes.swift tests/flight_audit.swift -o "$(BUILD_DIR)/flight-audit-tests"
 	"$(BUILD_DIR)/flight-audit-tests"
 	xcrun swiftc -warnings-as-errors $(SWIFT_FLAGS) deploy/macos/Flight*.swift tests/srgb_snapshot.swift tests/flight_map_render.swift -o "$(BUILD_DIR)/flight-map-render-tests"
 	"$(BUILD_DIR)/flight-map-render-tests" --dracula "$(BUILD_DIR)/flight-map-dracula.png"

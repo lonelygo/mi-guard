@@ -41,6 +41,7 @@ type connectionDetail struct {
 	ResolvedDestination string `json:"resolvedDestination,omitempty"`
 	Network             string `json:"network,omitempty"`
 	Process             string `json:"process,omitempty"`
+	Application         string `json:"application,omitempty"`
 	Rule                string `json:"rule,omitempty"`
 	RuleGroup           string `json:"ruleGroup,omitempty"`
 	Inbound             string `json:"inbound,omitempty"`
@@ -57,7 +58,7 @@ type liveActivity struct {
 	Connections     []connectionDetail `json:"connections"`
 }
 
-// Only connection keys, counters, timestamps and route labels survive between snapshots.
+// No process or request identity survives between snapshots.
 // An observer belongs to a single foreground reader, never to the recorder.
 type liveSession struct {
 	since, last time.Time
@@ -65,6 +66,7 @@ type liveSession struct {
 	core        *volume
 	total       volume
 	links       map[string]linkUsage
+	exits       foregroundExits
 }
 
 func newLiveSession(managed []string) *liveSession {
@@ -110,6 +112,7 @@ func (s *liveSession) observe(now time.Time, raw mihomo.TrafficSnapshot, current
 	for id, v := range current {
 		c := &raw.Connections[v.sourceIndex]
 		row := &rows[index[v.r]]
+		row.ObservedExit = s.exits.lookup(c.Chains, now)
 		var recent volume
 		if continuous {
 			d := connectionDelta(s.previous, id, v, s.last, now)
@@ -135,10 +138,14 @@ func (s *liveSession) observe(now time.Time, raw mihomo.TrafficSnapshot, current
 		}
 		key := sha256.Sum256([]byte(c.ID))
 		destination := liveDestination(c)
+		process := processName(c.Metadata.Process)
+		if process == "" && strings.HasPrefix(c.Metadata.ProcessPath, "/") {
+			process = processName(c.Metadata.ProcessPath)
+		}
 		a.Connections = append(a.Connections, connectionDetail{
 			ID: hex.EncodeToString(key[:12]), RouteID: row.ID, Destination: destination,
 			ResolvedDestination: liveResolvedDestination(c, destination),
-			Network:             strings.ToUpper(shortText(c.Metadata.Network, 12)), Process: processName(c.Metadata.Process),
+			Network:             strings.ToUpper(shortText(c.Metadata.Network, 12)), Process: process, Application: bundleName(c.Metadata.ProcessPath),
 			Rule: shortText(c.Rule, 64), RuleGroup: ruleGroup(c.Rule, c.RulePayload), Inbound: shortText(c.Metadata.Inbound, 32),
 			Bytes: volume{v.up, v.down}, Recent: recent,
 		})
@@ -178,6 +185,19 @@ func shortText(value string, limit int) string {
 		return ""
 	}
 	return value
+}
+
+// Multiple helper executables inside one macOS app belong together. The
+// outer bundle basename is the only part of the path exposed to the UI.
+func bundleName(path string) string {
+	if !strings.HasPrefix(path, "/") {
+		return ""
+	}
+	before, _, ok := strings.Cut(path, ".app/Contents/")
+	if !ok || strings.HasSuffix(before, "/") {
+		return ""
+	}
+	return processName(before)
 }
 
 func processName(value string) string {

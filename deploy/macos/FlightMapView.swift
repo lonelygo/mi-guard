@@ -76,6 +76,7 @@ struct FlightMapView: View {
     @SwiftUI.State private var listHover: String?
     @SwiftUI.State private var rankingExpanded = false
     @SwiftUI.State private var showConnections = false
+    @SwiftUI.State private var showApps = false
     @SwiftUI.State private var focusedHop: String?
     @SwiftUI.State private var choosingOrigin = false
     @SwiftUI.State private var matchOnly = false
@@ -195,7 +196,10 @@ struct FlightMapView: View {
 
     private func updateSearch(_ text: String, regex: Bool) {
         let next = FlightConnectionSearchQuery(text, regularExpression: regex)
-        if query.isEmpty && !next.isEmpty { showConnections = true }
+        if query.isEmpty && !next.isEmpty && !showConnections {
+            showApps = false
+            showConnections = true
+        }
         searchText = text
         query = next
         resetFocus()
@@ -234,8 +238,8 @@ struct FlightMapView: View {
                             select: { id in pin(id) })
             if let activity {
                 FlightActivityStrip(activity: activity, interval: interval ?? 0, filtered: auditing || !query.isEmpty,
-                                    hop: $focusedHop, showingConnections: $showConnections)
-                    .frame(maxWidth: min(720, size.width - 20))
+                                    hop: $focusedHop, showingConnections: $showConnections, showingApps: $showApps)
+                    .frame(maxWidth: min(820, size.width - (size.width >= 880 ? 155 : 20)))
                     .padding([.top, .horizontal], 10)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -260,14 +264,15 @@ struct FlightMapView: View {
             }
             if showConnections, let activity {
                 FlightConnectionsInspector(activity: activity, interval: interval ?? 0, routes: routes,
+                                           showingApps: $showApps,
                                            emptyText: searchError ?? (query.isEmpty ? "当前线路没有活跃连接" : "没有匹配的连接"),
                                            close: { showConnections = false }) { id in
                     showConnections = false
                     hoverPoint = nil
                     pin(id)
                 }
-                .frame(width: max(1, min(420, size.width - 24, max(295, size.width * 0.44))))
-                .frame(maxHeight: max(90, size.height - railTop - 72), alignment: .top)
+                .frame(width: max(1, min(470, size.width - 24, max(326, size.width * 0.47))))
+                .frame(maxHeight: max(90, size.height - railTop - 12), alignment: .top)
                 .padding(.trailing, 12).padding(.top, railTop)
             } else if rankingExpanded {
                 routeList(routes: routes)
@@ -294,7 +299,7 @@ struct FlightMapView: View {
                                    fullActivity: live && sampleFresh ? data.activity : nil,
                                    evidenceRefreshRevision: evidenceRefreshRevision,
                                    requestAction: { group in presentAction(group: group, routeID: subject.id) })
-            } else if let selected, !rankingExpanded {
+            } else if let selected, !rankingExpanded, !showConnections {
                 FlightRouteCaption(route: selected, live: live, interval: interval)
                     .padding(.horizontal, 18).padding(.bottom, 12)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)

@@ -3,6 +3,7 @@ import Foundation
 @main
 private enum FlightAuditTests {
     static func main() async throws {
+        try appRoutes()
         let source = try FlightMapData.decodeLine(Data(fixture.utf8))
         let connections = Dictionary(uniqueKeysWithValues: (source.activity?.connections ?? []).map { ($0.id, $0) })
         precondition(connections["match"]?.isBusinessMatch == true)
@@ -168,6 +169,54 @@ private enum FlightAuditTests {
          {"id":"ip","routeID":"r2","destination":"dns.example:53","resolvedDestination":"[2001:db8::1]:53","network":"UDP","process":"Resolver","rule":"RuleSet","ruleGroup":"cn_ip","inbound":"dns-in","bytes":{"up":3,"down":30},"recent":{"up":4,"down":40}}
        ]}}
     """#
+
+    private static func appRoutes() throws {
+        let fixture = #"""
+        {"generatedAt":"2026-12-01T01:02:03Z","online":true,
+         "live":[
+           {"id":"r1","chain":"AI → Stable → A","hops":["AI","Stable","A"],"observedExit":{"ip":"192.0.2.10","at":"2026-12-01T01:02:00Z"}},
+           {"id":"r2","chain":"Google → Stable → B","hops":["Google","Stable","B"],"observedExit":{"ip":"192.0.2.10","at":"2026-12-01T01:01:00Z"}},
+           {"id":"r3","chain":"Media → C","hops":["Media","C"],"observedExit":{"ip":"2001:db8::1","at":"2026-12-01T01:01:00Z"}},
+           {"id":"r4","chain":"Other → D","hops":["Other","D"]},
+           {"id":"r5","chain":"DIRECT","hops":["DIRECT"]}
+         ],"buckets":[],
+         "activity":{"since":"2026-12-01T01:02:03Z","intervalSeconds":1,"coreMeter":true,
+           "total":{"active":9,"recent":{"up":9,"down":9},"observed":{"up":9,"down":9}},"links":[],
+           "connections":[
+           {"id":"1","routeID":"r1","destination":"api.example:443","application":"Editor","process":"agent","rule":"RuleSet","ruleGroup":"ai","bytes":{"up":7,"down":9},"recent":{"up":2,"down":7}},
+           {"id":"2","routeID":"r1","destination":"api.example:443","application":"Editor","process":"agent","rule":"RuleSet","ruleGroup":"ai","bytes":{"up":3,"down":5},"recent":{"up":3,"down":4}},
+           {"id":"3","routeID":"r2","destination":"login.example:443","application":"Editor","process":"Helper","bytes":{"up":0,"down":0},"recent":{"up":0,"down":0}},
+           {"id":"4","routeID":"r3","destination":"cdn.example:443","process":"Editor","rule":"Match","bytes":{"up":0,"down":0},"recent":{"up":0,"down":0}},
+           {"id":"5","routeID":"r4","destination":"dev.example:443","process":"Editor","bytes":{"up":1,"down":2},"recent":{"up":0,"down":0}},
+           {"id":"6","routeID":"r5","destination":"local.example:443","process":"Shell","bytes":{"up":0,"down":0},"recent":{"up":0,"down":0}},
+           {"id":"7","routeID":"r1","destination":"other.example:443","process":"Shell","bytes":{"up":0,"down":0},"recent":{"up":0,"down":0}},
+           {"id":"8","routeID":"r1","destination":"private.example:443","inbound":"Inner","process":"Internal","bytes":{"up":0,"down":0},"recent":{"up":0,"down":0}},
+           {"id":"9","routeID":"r2","destination":"unknown.example:443","bytes":{"up":0,"down":0},"recent":{"up":0,"down":0}}
+         ]}}
+        """#
+        let data = try FlightMapData.decodeLine(Data(fixture.utf8))
+        func apps(_ text: String = "", regex: Bool = false, matchOnly: Bool = false) -> [FlightAppRoutes] {
+            let result = data.connectionProjection(matching: FlightConnectionSearchQuery(text, regularExpression: regex),
+                                                   matchOnly: matchOnly)
+            precondition(result.error == nil)
+            let routes = Dictionary(uniqueKeysWithValues: result.frame.live.map { ($0.id, $0) })
+            return FlightAppRoutes.group(result.frame.activity?.connections ?? [], routes: routes)
+        }
+        let rows = apps()
+        precondition(rows.map(\.id) == ["Editor", "Shell"])
+        precondition(rows[0].nodes.count == 4 && rows[0].addresses.count == 2 && rows[0].hasGaps)
+        precondition(rows[1].summary == "直连与代理并用" && rows[1].crossesRoutes)
+        let shared = apps("192.0.2.10")[0]
+        precondition(shared.summary == "多节点 · 同一观测 IP" && shared.nodes == ["A", "B"])
+        precondition(shared.count == 3 && shared.paths[0].requests.count == 1)
+        let request = shared.paths[0].requests[0]
+        precondition(request.id.rule == "RuleSet · ai" && request.count == 2 && request.id.route == "r1")
+        precondition(request.recent == FlightVolume(up: 5, down: 11))
+        precondition(apps(#"^(dev|api)\."#, regex: true)[0].summary == "多节点 · 出口待确认")
+        precondition(apps("editor")[0].count == 5 && apps("2001:db8::1")[0].nodes == ["C"])
+        precondition(apps(matchOnly: true)[0].count == 1 && !apps(matchOnly: true)[0].crossesRoutes)
+        precondition(data.historicalOnly().activity == nil && data.historicalOnly().live.isEmpty)
+    }
 
     private static let partialFixture = #"""
     {"generatedAt":"2026-12-01T01:02:03Z","online":true,

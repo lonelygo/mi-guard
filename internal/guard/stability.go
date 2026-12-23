@@ -165,6 +165,9 @@ func (d *daemonRuntime) stabilityLoop(ctx context.Context) {
 		var due time.Time
 		var next config.Group
 		for _, g := range r.Cfg.Groups {
+			if !cfg.Scheduled(g.Name) {
+				continue
+			}
 			key := history.JobStatus{Kind: "stability", Group: g.Name}.Key()
 			last := jobs[key].At
 			if jobs[key].State == "running" {
@@ -177,6 +180,9 @@ func (d *daemonRuntime) stabilityLoop(ctx context.Context) {
 			if next.Name == "" || when.Before(due) {
 				next, due = g, when
 			}
+		}
+		if next.Name == "" {
+			return
 		}
 		if delay := time.Until(due); delay > 0 && !waitContext(ctx, delay) {
 			return

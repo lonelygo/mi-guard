@@ -7,6 +7,7 @@ private enum FlightMapRenderTest {
     @MainActor static func main() throws {
         var arguments = Array(CommandLine.arguments.dropFirst())
         var preview = Data(previewDocument.utf8)
+        if arguments.contains("--apps") { preview = Data(appDocument.utf8) }
         if arguments.contains("--missing-geo") {
             preview = Data(missingGeoDocument.utf8)
         }
@@ -75,7 +76,7 @@ private enum FlightMapRenderTest {
         let window = NSWindow(contentRect: view.frame, styleMask: [.borderless], backing: .buffered, defer: false)
         window.contentView = view
         view.layoutSubtreeIfNeeded()
-        let interacting = arguments.contains("--connections") || arguments.contains("--focus") ||
+        let interacting = arguments.contains("--apps") || arguments.contains("--connections") || arguments.contains("--focus") ||
             arguments.contains("--rank-keys") || arguments.contains("--viewport") || arguments.contains("--roles") ||
             arguments.contains("--audit") || arguments.contains("--heat") || arguments.contains("--search")
         if interacting {
@@ -85,6 +86,17 @@ private enum FlightMapRenderTest {
             RunLoop.main.run(until: Date().addingTimeInterval(0.12))
         }
         let tracking = descendants(view).compactMap { $0 as? FlightMapTrackingView }.first
+        if arguments.contains("--apps") {
+            try click(try textPoint(containing: "应用路径", in: view), in: window)
+            try settle(view)
+            _ = try textPointCaseInsensitive(containing: "Studio", in: view)
+            _ = try textPointCaseInsensitive(containing: "api.example:443", in: view)
+            _ = try textPointCaseInsensitive(containing: "192.0.2.20", in: view)
+            if !compact {
+                try click(try textPoint(containing: "只看跨线", in: view), in: window)
+                try settle(view)
+            }
+        }
         if arguments.contains("--connections") {
             try click(try textPoint(containing: "连接", in: view), in: window)
             try settle(view)
@@ -322,6 +334,11 @@ private enum FlightMapRenderTest {
             throw RenderError.failed
         }
         try image.write(to: URL(fileURLWithPath: output), options: .atomic)
+        if arguments.contains("--apps") {
+            try click(try textPointCaseInsensitive(containing: "api.example:443", in: view), in: window)
+            try settle(view)
+            guard pickedRoute == "api" else { throw RenderError.controlMissing(["应用请求定位航线"]) }
+        }
         if let (id, point) = hovered {
             try click(point, in: window)
             RunLoop.main.run(until: Date().addingTimeInterval(0.12))
@@ -562,6 +579,34 @@ private enum FlightMapRenderTest {
             window.sendEvent(event)
         }
     }
+
+    private static let appDocument = #"""
+    {
+        "generatedAt":"2026-12-23T06:00:00Z","online":true,"preferredOriginID":"CN",
+        "live":[
+            {"id":"api","chain":"AI → 🇺🇲 US-Stable → US 03","hops":["AI","🇺🇲 US-Stable","US 03"],
+             "observedExit":{"ip":"192.0.2.20","country":"US","colo":"IAD","at":"2026-12-23T05:57:17Z"},
+             "entry":{"id":"JP","name":"JP"},"target":{"id":"US","name":"US"},"downloadBytes":20000000,"activeConnections":2,"recent":{"up":2000,"down":1400000}},
+            {"id":"login","chain":"Google → 🇺🇲 US-Stable → US 01","hops":["Google","🇺🇲 US-Stable","US 01"],
+             "observedExit":{"ip":"192.0.2.20","country":"US","colo":"IAD","at":"2026-12-23T05:58:09Z"},
+             "entry":{"id":"HK","name":"HK"},"target":{"id":"US","name":"US"},"downloadBytes":500000,"activeConnections":1,"recent":{"up":4000,"down":8000}},
+            {"id":"media","chain":"媒体 → 🇸🇬 狮城节点 → SG 04","hops":["媒体","🇸🇬 狮城节点","SG 04"],
+             "observedExit":{"ip":"2001:db8:1234:5678:abcd:efab:1111:2","country":"SG","colo":"SIN","at":"2026-12-23T05:49:55Z"},
+             "entry":{"id":"SG","name":"SG"},"target":{"id":"AU","name":"AU"},"downloadBytes":10000000,"activeConnections":1,"recent":{"up":4000,"down":800000}}
+        ],
+        "activity":{
+            "since":"2026-12-23T05:55:00Z","intervalSeconds":1,"coreMeter":true,
+            "total":{"active":4,"observed":{"up":140000,"down":30040000},"recent":{"up":10000,"down":2208000}},
+            "links":[],
+            "connections":[
+                {"id":"1","routeID":"api","destination":"api.example:443","network":"TCP","process":"agent","application":"Studio","rule":"RuleSet","ruleGroup":"ai","bytes":{"up":90000,"down":10000000},"recent":{"up":1500,"down":700000}},
+                {"id":"2","routeID":"api","destination":"api.example:443","network":"TCP","process":"agent","application":"Studio","rule":"RuleSet","ruleGroup":"ai","bytes":{"up":10000,"down":10000000},"recent":{"up":500,"down":700000}},
+                {"id":"3","routeID":"login","destination":"login.example:443","network":"TCP","process":"Studio","application":"Studio","rule":"RuleSet","ruleGroup":"google","bytes":{"up":20000,"down":500000},"recent":{"up":4000,"down":8000}},
+                {"id":"4","routeID":"media","destination":"assets.example:443","network":"UDP","process":"Studio","application":"Studio","rule":"GeoSite","ruleGroup":"media","bytes":{"up":20000,"down":10000000},"recent":{"up":4000,"down":800000}}
+            ]
+        }
+    }
+    """#
 
     private static let previewDocument = #"""
     {

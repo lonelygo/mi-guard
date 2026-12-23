@@ -99,6 +99,8 @@ struct FlightConnection: Decodable, Hashable, Identifiable, Sendable {
     let bytes: FlightVolume
     let recent: FlightVolume
 
+    var application: String? = nil
+
     var destinationHost: String {
         if destination.first == "[", let end = destination.firstIndex(of: "]") {
             return String(destination[destination.index(after: destination.startIndex)..<end])
@@ -207,6 +209,7 @@ struct FlightConnectionSearchQuery: @unchecked Sendable {
             connection.resolvedDestination ?? "",
             connection.network ?? "",
             connection.process ?? "",
+            connection.application ?? "",
             connection.inbound ?? "",
             connection.rule ?? "",
             connection.ruleGroup ?? "",
@@ -222,6 +225,10 @@ struct FlightConnectionSearchQuery: @unchecked Sendable {
         }
         if let route {
             fields.append(route.chain)
+            if let observed = route.observedExit {
+                fields.append(observed.ip)
+                fields.append(observed.colo ?? "")
+            }
             fields.append(route.configuredFront ?? "")
             fields.append(contentsOf: route.hops)
         }
@@ -343,6 +350,13 @@ struct FlightActivity: Decodable, Hashable, Sendable {
     }
 }
 
+struct FlightObservedExit: Decodable, Hashable, Sendable {
+    let at: Date
+    let ip: String
+    let country: String?
+    let colo: String?
+}
+
 struct FlightRoute: Decodable, Hashable, Identifiable, Sendable {
     let id: String
     let chain: String
@@ -355,12 +369,13 @@ struct FlightRoute: Decodable, Hashable, Identifiable, Sendable {
     let observedAt: Date?
     let hops: [String]
     let configuredFront: String?
+    let observedExit: FlightObservedExit?
     let recent: FlightVolume?
 
     init(id: String, chain: String = "", entry: FlightPlace? = nil, exit: FlightPlace? = nil,
          target: FlightPlace? = nil, uploadBytes: Int64 = 0, downloadBytes: Int64 = 0,
          activeConnections: Int = 0, observedAt: Date? = nil, hops: [String] = [],
-         configuredFront: String? = nil, recent: FlightVolume? = nil) {
+         configuredFront: String? = nil, observedExit: FlightObservedExit? = nil, recent: FlightVolume? = nil) {
         self.id = id
         self.chain = chain
         self.entry = entry
@@ -372,11 +387,12 @@ struct FlightRoute: Decodable, Hashable, Identifiable, Sendable {
         self.observedAt = observedAt
         self.hops = hops
         self.configuredFront = configuredFront
+        self.observedExit = observedExit
         self.recent = recent
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, chain, entry, exit, target, uploadBytes, downloadBytes, activeConnections, observedAt, hops, configuredFront, recent
+        case id, chain, entry, exit, target, uploadBytes, downloadBytes, activeConnections, observedAt, hops, configuredFront, observedExit, recent
     }
 
     init(from decoder: Decoder) throws {
@@ -392,6 +408,7 @@ struct FlightRoute: Decodable, Hashable, Identifiable, Sendable {
         observedAt = try values.decodeIfPresent(Date.self, forKey: .observedAt)
         hops = try values.decodeIfPresent([String].self, forKey: .hops) ?? []
         configuredFront = try values.decodeIfPresent(String.self, forKey: .configuredFront)
+        observedExit = try values.decodeIfPresent(FlightObservedExit.self, forKey: .observedExit)
         recent = try values.decodeIfPresent(FlightVolume.self, forKey: .recent)
     }
 
@@ -552,7 +569,7 @@ struct FlightMapData: Decodable, Hashable, Sendable {
                                target: route.target, uploadBytes: traffic.up, downloadBytes: traffic.down,
                                activeConnections: scoped.count,
                                observedAt: route.observedAt, hops: route.hops,
-                               configuredFront: route.configuredFront, recent: recent)
+                               configuredFront: route.configuredFront, observedExit: route.observedExit, recent: recent)
         }
         let projectedActivity = activity.map { source -> FlightActivity in
             let lifetime = Self.sum(connections, keyPath: \.bytes)

@@ -6,6 +6,7 @@ struct FlightActivityStrip: View {
     var filtered = false
     @Binding var hop: String?
     @Binding var showingConnections: Bool
+    @Binding var showingApps: Bool
 
     var body: some View {
         let usage = activity.usage(for: hop)
@@ -33,13 +34,23 @@ struct FlightActivityStrip: View {
                    up: FlightMapFormat.bytes(usage?.observed.up ?? 0))
                 .help(filtered ? "合计匹配连接自建立以来的字节。已关闭的连接移出统计；业务连接和内核转接可能承载同一批字节。" : "从 \(activity.since.formatted(date: .omitted, time: .standard)) 开始。\(hop == nil && activity.coreMeter ? "全部线路使用内核总计数。" : "按活跃连接采样，短连接和关闭前的末段可能漏记。")")
             Spacer(minLength: 0)
-            Button { showingConnections.toggle() } label: {
+            Button {
+                showingConnections = !showingConnections || !showingApps
+                showingApps = true
+            } label: {
+                Label("应用路径", systemImage: "square.stack.3d.up")
+            }
+            .help("按应用查看请求、命中规则、实际线路和观测出口 IP")
+            Button {
+                showingConnections = !showingConnections || showingApps
+                showingApps = false
+            } label: {
                 HStack(spacing: 5) {
                     Image(systemName: "list.bullet")
                     Text("连接 \(usage?.active ?? 0)").monospacedDigit()
                 }
             }
-            .help(showingConnections ? "收起实时连接" : "查看当前线路的实时连接")
+            .help(showingConnections && !showingApps ? "收起实时连接" : "查看当前线路的实时连接")
             .accessibilityLabel("实时连接 \(usage?.active ?? 0) 条")
         }
         .padding(.horizontal, 12).padding(.vertical, 8)
@@ -68,6 +79,7 @@ struct FlightConnectionsInspector: View {
     let activity: FlightActivity
     let interval: Double
     let routes: [FlightRoute]
+    @Binding var showingApps: Bool
     let emptyText: String
     let close: () -> Void
     let select: (String) -> Void
@@ -81,17 +93,26 @@ struct FlightConnectionsInspector: View {
         let rows = activity.connections(on: routes)
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Text("实时连接").font(.headline)
-                Text("\(rows.count)").font(.caption.monospacedDigit()).flightSecondaryText()
+                Picker("查看方式", selection: $showingApps) {
+                    Text("应用路径").tag(true)
+                    Text("实时连接 \(rows.count)").tag(false)
+                }
+                .labelsHidden().pickerStyle(.segmented).frame(maxWidth: 230)
                 Spacer()
                 Button(action: close) { Image(systemName: "xmark").frame(width: 20, height: 20) }
                     .buttonStyle(.plain).accessibilityLabel("收起实时连接")
             }
-            Text("当前活跃连接累计   ↓ \(FlightMapFormat.bytes(lifetime.down))   ↑ \(FlightMapFormat.bytes(lifetime.up))")
-                .font(.caption.monospacedDigit()).flightSecondaryText()
+            if !showingApps {
+                Text("当前活跃连接累计   ↓ \(FlightMapFormat.bytes(lifetime.down))   ↑ \(FlightMapFormat.bytes(lifetime.up))")
+                    .font(.caption.monospacedDigit()).flightSecondaryText()
+            }
             if rows.isEmpty {
                 Text(emptyText)
                     .font(.callout).flightSecondaryText().padding(.vertical, 14).frame(maxWidth: .infinity)
+            } else if showingApps {
+                let apps = FlightAppRoutes.group(rows, routes: routesByID)
+                FlightAppInspector(apps: apps, omitted: rows.count - apps.reduce(0) { $0 + $1.count },
+                                   interval: interval, select: select)
             } else {
                 FlightInspectorScroll {
                     LazyVStack(alignment: .leading, spacing: 0) {
@@ -113,7 +134,8 @@ struct FlightConnectionsInspector: View {
                                     if let front = route?.configuredFront {
                                         Text(verbatim: "配置前置 · \(front)").font(.caption).flightSecondaryText()
                                     }
-                                    let attributes = [item.process, item.inbound?.uppercased() == "INNER" ? "内核内部" : item.inbound, item.matchedRule]
+                                    if let observation = route?.observedExit { FlightExitLabel(observation: observation) }
+                                    let attributes = [item.application == item.process ? nil : item.application, item.process, item.inbound?.uppercased() == "INNER" ? "内核内部" : item.inbound, item.matchedRule]
                                         .compactMap { $0 }.filter { !$0.isEmpty }
                                     if !attributes.isEmpty {
                                         Text(verbatim: attributes.joined(separator: " · ")).font(.caption2).flightSecondaryText()

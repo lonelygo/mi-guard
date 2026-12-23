@@ -139,6 +139,9 @@ struct FlightFocusOverlay: View {
                 Text(verbatim: rules.prefix(2).joined(separator: "  /  ") + (rules.count > 2 ? "  +\(rules.count - 2)" : ""))
                     .font(.caption).flightSecondaryText().lineLimit(1).help(rules.joined(separator: "、"))
             }
+            if let observation = route.observedExit, live && (close != nil || ceiling > 195) {
+                FlightExitLabel(observation: observation)
+            }
             if let front = route.configuredFront {
                 Text(verbatim: "配置前置 · \(front)").font(.caption).flightSecondaryText()
             }

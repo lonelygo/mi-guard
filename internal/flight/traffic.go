@@ -40,6 +40,7 @@ type Monitor struct {
 	country          *countrySources
 	names            map[string]string
 	managed          []string
+	directGroups     map[string]bool
 	configuredFronts map[string]string
 	explicitDB       bool
 	geoCache         map[netip.Addr]string
@@ -47,10 +48,14 @@ type Monitor struct {
 
 func New(c config.Config, core source) *Monitor {
 	var managed []string
+	directGroups := make(map[string]bool)
 	configuredFronts := make(map[string]string)
 	for _, group := range c.Groups {
 		managed = append(managed, group.Name)
 		if group.Chain == "" {
+			if group.Mode == config.GroupModeSelector && group.Name != "" {
+				directGroups[group.Name] = true
+			}
 			continue
 		}
 		managed = append(managed, group.Chain)
@@ -66,7 +71,7 @@ func New(c config.Config, core source) *Monitor {
 	return &Monitor{
 		core: core, country: discoverCountry(c.FlightMap.CountryDB, c.FlightMap.CoreRelativeCountryDB, c.Mihomo.ConfigPath),
 		names: c.FlightMap.RouteRegions, explicitDB: c.FlightMap.CountryDB != "",
-		geoCache: make(map[netip.Addr]string), managed: managed, configuredFronts: configuredFronts,
+		geoCache: make(map[netip.Addr]string), managed: managed, directGroups: directGroups, configuredFronts: configuredFronts,
 	}
 }
 func (m *Monitor) Close() { m.country.close() }
@@ -299,11 +304,12 @@ type pathRow struct {
 }
 type liveRow struct {
 	pathRow
-	ID              string   `json:"id"`
-	Active          int64    `json:"activeConnections"`
-	Hops            []string `json:"hops,omitempty"`
-	Recent          *volume  `json:"recent,omitempty"`
-	ConfiguredFront string   `json:"configuredFront,omitempty"`
+	ID              string        `json:"id"`
+	Active          int64         `json:"activeConnections"`
+	Hops            []string      `json:"hops,omitempty"`
+	Recent          *volume       `json:"recent,omitempty"`
+	ConfiguredFront string        `json:"configuredFront,omitempty"`
+	ObservedExit    *observedExit `json:"observedExit,omitempty"`
 }
 type pastRow struct {
 	pathRow

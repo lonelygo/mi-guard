@@ -120,7 +120,7 @@ func LoadGuard(path string) (Config, error) {
 	if err := c.configureCountries(); err != nil {
 		return c, err
 	}
-	return c, nil
+	return c, c.validateManagedOptions()
 }
 
 // Only explicitly named selectors can be promoted. A typo must not silently
@@ -159,6 +159,40 @@ func (c *Config) configureCountries() error {
 	for name, country := range targets {
 		if strings.TrimSpace(name) == "" || !declared[name] || country != "US" && country != "SG" {
 			return fmt.Errorf("selection.google_country needs an exact managed or linked selector name and US or SG, got %s = %q", model.QuoteName(name), country)
+		}
+	}
+	return nil
+}
+
+// Validate cross-group references after resolving all managed selectors.
+func (c Config) validateManagedOptions() error {
+	if c.Selection.IPAffinityMaxAge < time.Second || c.Selection.IPAffinityMaxAge > 24*time.Hour {
+		return errors.New("selection.ip_affinity_max_age must be between 1s and 24h")
+	}
+	byName := map[string]Group{}
+	for _, g := range c.Groups {
+		byName[g.Name] = g
+	}
+	scheduled := make(map[string]bool, len(c.LongConnection.Groups))
+	for _, name := range c.LongConnection.Groups {
+		if _, ok := byName[name]; !ok || scheduled[name] {
+			return fmt.Errorf("long_connection.groups needs unique managed names, got %s", model.QuoteName(name))
+		}
+		scheduled[name] = true
+	}
+	for _, g := range c.Groups {
+		if g.IPAffinity == "" {
+			continue
+		}
+		peer, ok := byName[g.AffinityGroup()]
+		if g.Mode != GroupModeSelector || !ok || peer.Mode != GroupModeSelector || c.Speed.TraceURL == "" {
+			return fmt.Errorf("ip_affinity for %s needs trace_url and a managed selector reference (current or exact name)", model.QuoteName(g.Name))
+		}
+		if peer.Name != g.Name && peer.IPAffinity != "" && peer.AffinityGroup() != peer.Name {
+			return fmt.Errorf("ip_affinity for %s needs an independent reference", model.QuoteName(g.Name))
+		}
+		if g.GoogleCountry != "" && peer.GoogleCountry != "" && g.GoogleCountry != peer.GoogleCountry {
+			return fmt.Errorf("ip_affinity for %s conflicts with the peer's expected country", model.QuoteName(g.Name))
 		}
 	}
 	return nil

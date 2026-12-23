@@ -130,7 +130,7 @@ func dashboardMonitor(cfg config.Config, store *history.Store, past history.Snap
 			sweep.Next = past.LastSweep.Add(cfg.Schedule.FullInterval)
 		}
 		add(sweep, cfg.Speed.SweepBytes, 5*time.Minute)
-		if cfg.LongConnection.Interval > 0 {
+		if cfg.LongConnection.Scheduled(g.Name) {
 			test := job("stability", "")
 			if !test.At.IsZero() && running && test.State != "running" && test.State != "interrupted" {
 				test.Next = test.At.Add(cfg.LongConnection.Interval)

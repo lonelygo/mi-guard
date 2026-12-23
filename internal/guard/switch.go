@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -117,10 +118,18 @@ func (r *Runner) selectRanked(
 			return chosen, "", fmt.Errorf("%s exclude_regex: %w", model.QuoteName(group.Name), err)
 		}
 	}
+	affinity, err := r.planAffinity(ctx, group, current, ranked, event)
+	if err != nil {
+		return chosen, "", err
+	}
+	// Retry a priority candidate in its normal rank only if its actual IP
+	// diverged. Invalid, unavailable or wrong-region routes stay rejected.
+	queue := slices.Concat(affinity.preferred, ranked)
 	seen := make(map[string]bool, len(ranked))
 	var firstLive model.Sample
 	firstLiveRegion := ""
-	for _, result := range ranked {
+	for index, result := range queue {
+		prefer := index < len(affinity.preferred)
 		node := result.Node
 		if seen[node] {
 			continue
@@ -155,7 +164,8 @@ func (r *Runner) selectRanked(
 			}
 		}
 		if group.GoogleCountry != "" {
-			proof, err := r.candidateCountry(ctx, group, current, candidate, result, event)
+			observation, err := r.candidateCountry(ctx, group, current, candidate, result, event)
+			proof := observation.Google
 			if err != nil {
 				record(node, "countryUnknown", true)
 				return chosen, "", err
@@ -171,7 +181,14 @@ func (r *Runner) selectRanked(
 				record(node, "countryMismatch", true)
 				continue
 			}
+			if prefer && !affinity.same(observation.IP) {
+				delete(seen, node)
+				continue
+			}
 			err = withSelectorLock(ctx, "apply", func() (commitErr error) {
+				if prefer && !r.affinityStillMatches(ctx, affinity, observation) {
+					return errAffinityChanged
+				}
 				defer func() {
 					if commitErr != nil && owned != original {
 						commitErr = errors.Join(commitErr, r.rollbackSelection(group, original, owned))
@@ -195,12 +212,26 @@ func (r *Runner) selectRanked(
 				}
 				return r.verifySelection(ctx, group, node)
 			})
+			if errors.Is(err, errAffinityChanged) {
+				delete(seen, node)
+				continue
+			}
 			if err != nil {
 				record(node, "selectionFailed", true)
 				return chosen, "", err
 			}
 			record(node, "passed", true)
-			return result, "Google 地区校验通过 · " + proof.Country, nil
+			return result, joinSelectionDetail("Google 地区校验通过 · "+proof.Country, affinity.reason(prefer)), nil
+		}
+		if prefer {
+			observed, checkErr := r.affinityTrace(ctx, group.Name, owned, node)
+			if checkErr != nil {
+				return chosen, "", checkErr
+			}
+			if !r.affinityStillMatches(ctx, affinity, observed) {
+				delete(seen, node)
+				continue
+			}
 		}
 		if owned != node {
 			applied, err := move(node, nil)
@@ -251,7 +282,7 @@ func (r *Runner) selectRanked(
 			return chosen, "", verifyErr
 		}
 		record(node, "passed", true)
-		return result, "", nil
+		return result, affinity.reason(prefer), nil
 	}
 
 	if group.GoogleCountry != "" {

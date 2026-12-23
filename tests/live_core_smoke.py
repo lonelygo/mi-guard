@@ -799,6 +799,56 @@ def check_primary_controls(guard: Path, source: Path, port: int, secret: str) ->
     return {"primary": "Mirror", "follower": "Managed", "choice": "Node Slow"}
 
 
+def check_affinity(guard: Path, source: Path, port: int, secret: str, listener: int, origin: int) -> dict:
+    """Distinguish the reference selector, proposed exit and real connection path."""
+    anchor = "🌐 普通选线"
+    config = source.with_name("affinity.yaml")
+    text = source.read_text().split("groups:\n  - name: Managed")[0]
+    text = text.replace("follow_groups: {Managed: Mirror}", "follow_groups: {}")
+    text = text.replace("map-action-history.json", "affinity-history.json")
+    # Both local proxies belong in the band regardless of the test machine's speed.
+    text = text.replace("near_best_pct: 20", "near_best_pct: 100")
+    config.write_text(text + f"""groups:
+  - name: {anchor}
+    mode: selector
+    ip_affinity: current
+  - name: Mirror
+    mode: selector
+    ip_affinity: {anchor}
+""")
+    run_guard(guard, "validate", "-c", str(config))
+    original = selection(port, secret, "mi-guard-bench")
+    select_proxy(port, secret, anchor, "Node Manual")
+    select_proxy(port, secret, "Mirror", "Node Dead")
+    other = source.with_name("affinity-other.yaml")
+    other.write_text(config.read_text().replace("/trace\n", "/trace-after\n"))
+    distinct = json.loads(run_guard(guard, "egress", "-c", str(other), "-g", "Mirror", "--node", "Node Fast"))
+    assert distinct["ip"] == "1.1.1.1"
+    run_guard(guard, "bench", "-c", str(config), "-g", "Mirror", "--apply")
+    assert selection(port, secret, "Mirror") == "Node Slow"
+    assert selection(port, secret, anchor) == "Node Manual"
+    assert selection(port, secret, "mi-guard-bench") == original
+    history = json.loads(run_guard(guard, "history", "-c", str(config)))
+    assert history["groups"][1]["ipAffinity"] == anchor
+    assert "同 IP" in history["decisions"][0]["reason"]
+    tunnel = http.client.HTTPConnection("127.0.0.1", listener, timeout=4)
+    try:
+        tunnel.set_tunnel("127.0.0.1", origin)
+        tunnel.request("GET", "/204")
+        response = tunnel.getresponse()
+        assert response.status == 204
+        response.read()
+        frame = json.loads(run_guard(guard, "flights", "--connections", "-c", str(config)))
+        row = next(r for r in frame["live"] if r["hops"] == [anchor, "Node Manual"])
+        assert row["observedExit"]["ip"] == "9.9.9.9"
+        assert any(c["routeID"] == row["id"] for c in frame["activity"]["connections"])
+        summary = json.loads(run_guard(guard, "flights", "-c", str(config)))
+        assert "activity" not in summary and all("observedExit" not in r for r in summary["live"])
+    finally:
+        tunnel.close()
+    return {"selected": "Node Slow", "reference": "Node Manual", "flight": "matched"}
+
+
 def check_map_actions(guard: Path, config: Path, port: int, secret: str) -> dict:
     def request(op, group="Chain", *, node=None, token=None, failure=False, source=config):
         args = [str(guard), "map-action", "-c", str(source), "-g", group, "--op", op]
@@ -1771,11 +1821,15 @@ def exercise(core: Path, guard: Path) -> None:
                     )
                     action_result = check_map_actions(guard, action_config, controller_port, secret)
                     primary_result = check_primary_controls(guard, action_config, controller_port, secret)
+                    affinity_result = check_affinity(
+                        guard, action_config, controller_port, secret, ordinary_listener_port, origin.server_address[1]
+                    )
                     print(
                         json.dumps(
                             {
                                 "result": "PASS",
                                 "selector_first": primary_result,
+                                "exit_affinity": affinity_result,
                                 "core_version": core_version,
                                 "initial": initial,
                                 "final": final,

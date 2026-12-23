@@ -22,6 +22,7 @@ type TrafficConnection struct {
 		Network         string    `json:"network"`
 		Inbound         string    `json:"type"`
 		Process         string    `json:"process"`
+		ProcessPath     string    `json:"processPath"`
 		Destination     string    `json:"destinationIP"`
 		TargetCountries []string  `json:"destinationGeoIP"`
 		Peer            string    `json:"remoteDestination"`

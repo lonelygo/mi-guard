@@ -61,16 +61,16 @@ func unknownCountry(reason string) *history.GoogleRegionObservation {
 
 // A front is inspected through the isolated physical member, never through
 // the production chain listener. Its identity does not include the chain.
-func (r *Runner) candidateCountry(ctx context.Context, group config.Group, current, member model.Proxy, sample model.Sample, event *history.Decision) (*history.GoogleRegionObservation, error) {
+func (r *Runner) candidateCountry(ctx context.Context, group config.Group, current, member model.Proxy, sample model.Sample, event *history.Decision) (history.ExitObservation, error) {
 	if member.Name != sample.Node || member.Dialer != "" || (sample.Provider != "" || sample.ProxyType != "") && sample.Provider != member.Provider ||
 		sample.ProxyType != "" && sample.ProxyType != member.Type {
-		return nil, ErrExitChanged
+		return history.ExitObservation{}, ErrExitChanged
 	}
 	observation, err := r.inspectCountry(ctx, group, current.Now, member.Name, false, history.ScoreCandidate)
 	if err != nil {
 		if ctx.Err() != nil || errors.Is(err, ErrExitRestore) || errors.Is(err, ErrExitChanged) ||
 			errors.Is(err, ErrExitPersistence) || errors.Is(err, ErrExitConfiguration) {
-			return nil, err
+			return history.ExitObservation{}, err
 		}
 		r.logWarn("candidate route could not be proved", "group", group.Name, "node", member.Name, "error", err)
 		observation.Google = unknownCountry("route")
@@ -78,7 +78,7 @@ func (r *Runner) candidateCountry(ctx context.Context, group config.Group, curre
 	if i := decisionCandidateIndex(event.Candidates, safeDecisionLabel(member.Name), true); i >= 0 {
 		event.Candidates[i].Google = observation.Google
 	}
-	return observation.Google, nil
+	return observation, nil
 }
 
 // Google is the sole source of country eligibility. Trace enriches the

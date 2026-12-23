@@ -892,6 +892,12 @@ private struct SelectionGroupRow: View {
                 VStack(alignment: .leading, spacing: 5) {
                     if group.effectiveRole == .managed {
                         selectorControls
+                        if let anchor = group.ipAffinity {
+                            let source = anchor == group.name ? "本组当前节点" : anchor
+                            let age = group.ipAffinityMaxAgeSeconds.map { " · 有效期 " + DashboardFormat.duration($0) } ?? ""
+                            Label("出口亲和 · 同档优先匹配 \(source) 的公网 IP\(age)", systemImage: "link")
+                                .font(.caption).fixedSize(horizontal: false, vertical: true)
+                        }
                     }
                     if let start = group.since, let end = group.lastSeen {
                         Text(verbatim: "观测时段  " + DashboardFormat.stamp.string(from: start) + " – " + DashboardFormat.stamp.string(from: end))

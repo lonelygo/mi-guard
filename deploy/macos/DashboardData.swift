@@ -162,6 +162,8 @@ struct LedgerGroup: Decodable, Hashable, Sendable {
 
     var control: SelectorControl? = nil
     var followGroup: String? = nil
+    var ipAffinity: String? = nil
+    var ipAffinityMaxAgeSeconds: Double? = nil
     var excludeRegex: String? = nil
     var probeOnly: Bool? = nil
     var manualBandwidthPct: Double? = nil
