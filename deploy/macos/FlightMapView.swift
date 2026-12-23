@@ -475,6 +475,10 @@ private struct FlightRouteRow: View {
                 if !geography.isEmpty {
                     Text(verbatim: geography).font(.caption).foregroundColor(.secondary).lineLimit(2)
                 }
+                if let ip = route.entryIP {
+                    Text(verbatim: "接入 \(ip)").font(.caption.monospaced()).foregroundColor(FlightMapStyle.cyan)
+                        .lineLimit(1).minimumScaleFactor(0.85).truncationMode(.middle).help(ip)
+                }
                 HStack {
                     if route.activeConnections > 0 {
                         Label("\(route.activeConnections) 条", systemImage: "arrow.left.arrow.right")
@@ -490,7 +494,7 @@ private struct FlightRouteRow: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(route.mapTitle)
+        .accessibilityLabel(route.mapTitle + (route.entryIP.map { "，接入 IP \($0)" } ?? ""))
         .accessibilityValue("流量 \(FlightMapFormat.bytes(route.bytes))，连接 \(route.activeConnections) 条\(route.hasKnownGeography ? "" : "，地区未知")")
         .accessibilityAddTraits(selected ? [.isSelected] : [])
     }

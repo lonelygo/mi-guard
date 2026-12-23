@@ -88,7 +88,9 @@ func writeEgress(ctx context.Context, out io.Writer, path string, options egress
 	if err != nil {
 		return exitDiagnostic(errors.Join(err, ctx.Err()))
 	}
-	return json.NewEncoder(out).Encode(dashboardExit(observation))
+	reading := dashboardExit(observation)
+	locateEntries(cfg, nil, nil, reading)
+	return json.NewEncoder(out).Encode(reading)
 }
 
 // Controller and trace errors may contain a credential-bearing URL. Only

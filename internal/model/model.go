@@ -56,20 +56,23 @@ func (p DownloadProfile) Known() bool {
 }
 
 type Sample struct {
-	At        time.Time       `json:"time"`
-	Node      string          `json:"node"`
-	ProxyType string          `json:"-"` // controller metadata for the live bench result
-	Profile   DownloadProfile `json:"-"` // the v1 ledger encodes this in its existing scope field
-	Provider  string          `json:"provider,omitempty"`
-	Scope     string          `json:"scope"` // front, or a chain name for a heartbeat
-	Kind      string          `json:"kind"`  // sweep, quick, confirm, bench, heartbeat
-	Mbps      float64         `json:"download_mbps"`
-	Bytes     int64           `json:"bytes"`
-	ElapsedMS int64           `json:"elapsed_ms"`
-	LatencyMS int             `json:"probe_latency_ms"`
-	Attempts  int             `json:"probe_attempts"`
-	Failures  int             `json:"probe_failures"`
-	Error     string          `json:"error,omitempty"`
+	// EntryIPs are the proven download peers, one per stream. The v1 budget
+	// ledger is strict JSON; only the separate analytics store retains them.
+	EntryIPs  [MaxDownloadStreams]string `json:"-"`
+	At        time.Time                  `json:"time"`
+	Node      string                     `json:"node"`
+	ProxyType string                     `json:"-"` // controller metadata for the live bench result
+	Profile   DownloadProfile            `json:"-"` // the v1 ledger encodes this in its existing scope field
+	Provider  string                     `json:"provider,omitempty"`
+	Scope     string                     `json:"scope"` // front, or a chain name for a heartbeat
+	Kind      string                     `json:"kind"`  // sweep, quick, confirm, bench, heartbeat
+	Mbps      float64                    `json:"download_mbps"`
+	Bytes     int64                      `json:"bytes"`
+	ElapsedMS int64                      `json:"elapsed_ms"`
+	LatencyMS int                        `json:"probe_latency_ms"`
+	Attempts  int                        `json:"probe_attempts"`
+	Failures  int                        `json:"probe_failures"`
+	Error     string                     `json:"error,omitempty"`
 }
 
 // ProbeLatency returns a successful HTTP 204 latency from a bandwidth

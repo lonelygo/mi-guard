@@ -442,6 +442,10 @@ private struct ExitScoreLine: View {
                 Text("\(ip.contains(":") ? "IPv6" : "IPv4") · 本期关联 \(count) 节点")
                     .font(.caption).flightSecondaryText()
                     .help("Trace 观测于 " + stamp(e.traceAt ?? e.at))
+                if let entry = e.entry {
+                    Text(verbatim: "接入 " + entry.label).font(.caption).lineLimit(1)
+                        .truncationMode(.middle).help("出口探测接入 " + entry.label)
+                }
             } else { Text("—").flightSecondaryText() }
         }
         .frame(width: 168, alignment: .leading)
@@ -514,6 +518,9 @@ private struct ScoreEvidence: View {
                         Text("Google \(e.country)").frame(minWidth: 70, alignment: .leading)
                     }
                     .help(detail(e))
+                    if let entry = e.entry {
+                        ProxyEntryLine(title: "探测接入", entry: entry)
+                    }
                 }
                 Text("显示最近 \(evidence.count) 条 · 地址来自 Trace，Google 仅返回匿名条款地区。")
                     .font(.caption).flightSecondaryText()

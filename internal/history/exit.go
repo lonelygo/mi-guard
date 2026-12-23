@@ -32,6 +32,7 @@ type GoogleRegionObservation struct {
 // and Node form the exact route identity, so a later selection cannot inherit
 // an address observed through another node or path.
 type ExitObservation struct {
+	EntryIP string                   `json:"-"` // same-tunnel evidence lives only in the score event
 	At      time.Time                `json:"at"`
 	Group   string                   `json:"group"`
 	Chain   string                   `json:"chain"`

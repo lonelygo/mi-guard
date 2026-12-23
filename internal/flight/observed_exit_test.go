@@ -40,7 +40,7 @@ func TestForegroundAppRoutesAreExactAndEphemeral(t *testing.T) {
 	sample := applicationTraffic{}
 	err := json.Unmarshal([]byte(`{"connections":[
     {"id":"1","chains":["node → east","Stable","AI"],"rule":"RuleSet","rulePayload":"ai","metadata":{"type":"Tun","host":"api.private.example","destinationPort":443,"process":"Code Helper","processPath":"/Users/secret/Applications/Sample Code.app/Contents/Frameworks/Code Helper.app/Contents/MacOS/Code Helper"}},
-    {"id":"2","chains":["node → east","General","Video"],"metadata":{"destinationIP":"8.8.8.8","process":"player","remoteDestination":"9.9.9.9"}},
+    {"id":"2","chains":["node → east","General","Video"],"metadata":{"destinationIP":"8.8.8.8","process":"player","remoteDestination":"4.2.2.2"}},
     {"id":"3","chains":["node → east","Front","other"],"metadata":{"processPath":"/opt/private/bin/client"}},
     {"id":"4","chains":["node → east","other","Stable"]},
     {"id":"5","chains":["DIRECT","Stable"]},
@@ -61,7 +61,7 @@ func TestForegroundAppRoutesAreExactAndEphemeral(t *testing.T) {
 				t.Fatalf("leaked %q: %s", value, &buf)
 			}
 		}
-		for _, value := range []string{"api.private.example", "Sample Code", `"process":"client"`, `"ruleGroup":"ai"`, "1.1.1.1"} {
+		for _, value := range []string{"api.private.example", "Sample Code", `"process":"client"`, `"ruleGroup":"ai"`, `"entryIP":"4.2.2.2"`, "1.1.1.1"} {
 			if strings.Contains(buf.String(), value) != detail {
 				t.Fatalf("wrong detail %q %t: %s", value, detail, &buf)
 			}
@@ -83,7 +83,7 @@ func TestForegroundAppRoutesAreExactAndEphemeral(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, private := range []string{"api.private.example", "Sample Code", "Code Helper"} {
+		for _, private := range []string{"api.private.example", "Sample Code", "Code Helper", "4.2.2.2"} {
 			if bytes.Contains(raw, []byte(private)) {
 				t.Fatalf("persisted %q", private)
 			}

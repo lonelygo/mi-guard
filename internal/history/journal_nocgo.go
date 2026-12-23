@@ -7,7 +7,15 @@ import (
 	"errors"
 	"os"
 	"time"
+
+	"github.com/lonelygo/mi-guard/internal/model"
 )
+
+func (s *Store) RecordDownloadEntries(context.Context, model.Sample) error {
+	return ErrAnalyticsUnavailable
+}
+func (s *Store) LoadDownloadEntries(context.Context, []model.Sample) error { return nil }
+func (s *Store) LoadTraceEntries(context.Context, []ExitObservation) error { return nil }
 
 func (s *Store) RecordDecision(context.Context, Decision) error    { return ErrAnalyticsUnavailable }
 func (s *Store) RecordExit(context.Context, ExitObservation) error { return ErrAnalyticsUnavailable }

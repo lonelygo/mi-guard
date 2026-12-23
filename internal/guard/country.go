@@ -112,7 +112,7 @@ func (r *Runner) inspectCountry(ctx context.Context, group config.Group, current
 		observation := history.ExitObservation{Group: group.Name, Chain: target.Chain, Node: node, At: time.Now().UTC()}
 		if r.Cfg.Speed.TraceURL != "" {
 			traceCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
-			trace, traceErr := r.observeTrace(traceCtx, proxyURL, check)
+			trace, traceErr := r.observeTrace(traceCtx, proxyURL, true, hops...)
 			cancel()
 			if traceErr == nil {
 				observation = exitObservation(group.Name, target.Chain, node, trace)

@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -154,6 +155,29 @@ func (r *Runner) candidates(ctx context.Context, group string, benchScan, apply,
 	return names, nil
 }
 
+// DownloadBatch verifies each tunnel concurrently before reading the payload.
+// Keep one peer per stream. A partial set cannot explain the aggregate speed.
+type downloadPeers struct {
+	mu  sync.Mutex
+	ips []string
+}
+
+func (p *downloadPeers) add(ip string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.ips = append(p.ips, ip)
+}
+
+func (p *downloadPeers) complete(streams int) (out [model.MaxDownloadStreams]string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if len(p.ips) == streams && streams <= len(out) && !slices.Contains(p.ips, "") {
+		slices.Sort(p.ips)
+		copy(out[:], p.ips)
+	}
+	return out
+}
+
 func (r *Runner) Measure(ctx context.Context, node, kind string, limit int64) (s model.Sample, err error) {
 	streams := 1
 	if kind == "bench" {
@@ -233,7 +257,15 @@ func (r *Runner) Measure(ctx context.Context, node, kind string, limit int64) (s
 			return nil
 		}
 		s.Attempts++
-		d, downloadErr := probe.DownloadBatch(ctx, r.Cfg.Mihomo.TestProxy, r.Cfg.Speed.URL, res.Bytes, r.Cfg.Speed.Timeout, streams, r.route(group, node))
+		var peers downloadPeers
+		check := func(ctx context.Context, conn net.Conn) error {
+			proof, err := r.Core.VerifiedTunnel(ctx, conn, false, group, node)
+			if err == nil {
+				peers.add(proof.EntryIP)
+			}
+			return err
+		}
+		d, downloadErr := probe.DownloadBatch(ctx, r.Cfg.Mihomo.TestProxy, r.Cfg.Speed.URL, res.Bytes, r.Cfg.Speed.Timeout, streams, check)
 		s.Bytes, s.ElapsedMS, s.Mbps = d.Bytes, d.ElapsedMS, d.Mbps
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -252,9 +284,21 @@ func (r *Runner) Measure(ctx context.Context, node, kind string, limit int64) (s
 			s.Error = "could not verify test selector after download"
 			return errors.Join(errors.New(s.Error), err)
 		}
+		if downloadErr == nil && s.Scope == "front" && s.Mbps > 0 {
+			s.EntryIPs = peers.complete(streams)
+		}
 		attributed = true
 		return nil
 	})
+	// The quota ledger is authoritative. Optional metadata is written only
+	// after settlement and outside the test selector lock.
+	if err == nil && s.EntryIPs[0] != "" {
+		save, cancel := context.WithTimeout(ctx, time.Second)
+		defer cancel()
+		if e := r.Store.RecordDownloadEntries(save, s); e != nil {
+			r.logWarn("record download peers failed", "error", e)
+		}
+	}
 	return s, err
 }
 
@@ -317,19 +361,26 @@ func (r *Runner) checkGeoObservation(ctx context.Context, g config.Group, exactR
 		return result, err, err == nil
 	}
 	exactProven := true
+	var tracePeer string
 	check := func(ctx context.Context, connection net.Conn) error {
-		chain, err := r.Core.VerifiedRoute(ctx, connection, g.ProbeTarget())
+		proof, err := r.Core.VerifiedTunnel(ctx, connection, false, g.ProbeTarget())
 		if err != nil {
 			return err
 		}
+		// GeoChecked opens the domain request first, then a dedicated Trace
+		// tunnel. Only the last verified peer belongs to its reported exit.
+		tracePeer = proof.EntryIP
 		for _, name := range exactRoute {
-			if !slices.Contains(chain, name) {
+			if !slices.Contains(proof.Chains, name) {
 				exactProven = false
 			}
 		}
 		return nil
 	}
 	result, err := probe.GeoChecked(ctx, g.GeoProxy, r.Cfg.Speed.GeoURL, r.Cfg.Speed.TraceURL, g.ExpectedGeo, r.Cfg.Speed.Timeout, check)
+	if exactProven && err == nil && result.IP != "" && g.Chain == "" {
+		result.EntryIP = tracePeer
+	}
 	return result, err, exactProven
 }
 

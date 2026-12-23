@@ -110,6 +110,14 @@ struct DecisionFollower: Decodable, Hashable, Identifiable, Sendable {
     let reason: String?
 }
 
+struct ProxyEntry: Decodable, Hashable, Sendable, Identifiable {
+    let ip: String
+    let country: String?
+    let streams: Int
+    var id: String { ip }
+    var label: String { "\(country ?? "地区未知")  \(ip)" + (streams > 1 ? "  ×\(streams)" : "") }
+}
+
 struct LedgerSample: Decodable, Hashable, Sendable {
     let time: Date
     let node: String
@@ -126,6 +134,7 @@ struct LedgerSample: Decodable, Hashable, Sendable {
     let streams: Int
     let requestedBytes: Int64
     let target: String
+    var entries: [ProxyEntry]? = nil
 
     var successful: Bool {
         error.isEmpty && failures == 0 && mbps.isFinite && mbps > 0
@@ -270,6 +279,7 @@ struct ExitObservation: Decodable, Hashable, Sendable {
     let colo: String?
     let warp: String?
     var google: GoogleRegionObservation? = nil
+    var entry: ProxyEntry? = nil
 
     var chainName: String { chain ?? "" }
 }

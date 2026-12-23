@@ -32,11 +32,23 @@ func (p *routePort) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
+// Optional metadata must not turn a previously valid route proof into a
+// measurement failure if another core version returns an unexpected type.
+type optionalRouteText string
+
+func (s *optionalRouteText) UnmarshalJSON(raw []byte) error {
+	value, _ := strconv.Unquote(string(raw))
+	*s = optionalRouteText(value)
+	return nil
+}
+
 type routeConnection struct {
 	Chains   []string `json:"chains"`
 	Metadata struct {
-		SourcePort  routePort `json:"sourcePort"`
-		InboundPort routePort `json:"inboundPort"`
+		Peer        optionalRouteText `json:"remoteDestination"`
+		Network     optionalRouteText `json:"network"`
+		SourcePort  routePort         `json:"sourcePort"`
+		InboundPort routePort         `json:"inboundPort"`
 	} `json:"metadata"`
 }
 
@@ -52,34 +64,43 @@ func (c *Client) VerifyRoute(ctx context.Context, conn net.Conn, expected ...str
 // VerifiedRoute also returns the chain names reported by the same tracker
 // that passed verification.
 func (c *Client) VerifiedRoute(ctx context.Context, conn net.Conn, expected ...string) ([]string, error) {
-	return c.tunnelRoute(ctx, conn, false, expected)
+	proof, err := c.VerifiedTunnel(ctx, conn, false, expected...)
+	return proof.Chains, err
 }
 
 // VerifyExactRoute requires an unambiguous tracker with the two socket ports
 // and exactly the named hops before a source-specific exit query is sent.
 func (c *Client) VerifyExactRoute(ctx context.Context, conn net.Conn, expected ...string) error {
-	_, err := c.tunnelRoute(ctx, conn, true, expected)
+	_, err := c.VerifiedTunnel(ctx, conn, true, expected...)
 	return err
 }
 
-func (c *Client) tunnelRoute(ctx context.Context, conn net.Conn, exact bool, expected []string) ([]string, error) {
+type TunnelProof struct {
+	Chains  []string
+	EntryIP string
+}
+
+// VerifiedTunnel uses the existing socket proof to observe a proxy peer without
+// an extra controller request. A legacy or ambiguous match can satisfy the
+// non-exact route check, but must not supply an address.
+func (c *Client) VerifiedTunnel(ctx context.Context, conn net.Conn, exact bool, expected ...string) (TunnelProof, error) {
 	if conn == nil {
-		return nil, errors.New("route proof has no connection")
+		return TunnelProof{}, errors.New("route proof has no connection")
 	}
 	local, ok := conn.LocalAddr().(*net.TCPAddr)
 	if !ok || local.Port < 1 {
-		return nil, fmt.Errorf("route proof needs a TCP local address, got %T", conn.LocalAddr())
+		return TunnelProof{}, fmt.Errorf("route proof needs a TCP local address, got %T", conn.LocalAddr())
 	}
 	remote, ok := conn.RemoteAddr().(*net.TCPAddr)
 	if !ok || remote.Port < 1 {
-		return nil, fmt.Errorf("route proof needs a TCP remote address, got %T", conn.RemoteAddr())
+		return TunnelProof{}, fmt.Errorf("route proof needs a TCP remote address, got %T", conn.RemoteAddr())
 	}
 	if len(expected) == 0 {
-		return nil, errors.New("route proof has no expected chain")
+		return TunnelProof{}, errors.New("route proof has no expected chain")
 	}
 	for _, name := range expected {
 		if name == "" {
-			return nil, errors.New("route proof contains an empty expected chain")
+			return TunnelProof{}, errors.New("route proof contains an empty expected chain")
 		}
 	}
 
@@ -97,9 +118,10 @@ func (c *Client) tunnelRoute(ctx context.Context, conn net.Conn, exact bool, exp
 			Connections []routeConnection `json:"connections"`
 		}
 		if err := c.json(ctx, http.MethodGet, "/connections", nil, &response); err != nil {
-			return nil, fmt.Errorf("read live connections for route proof: %w", err)
+			return TunnelProof{}, fmt.Errorf("read live connections for route proof: %w", err)
 		}
-		var matched []string
+		var matched TunnelProof
+		found := false
 		for _, candidate := range response.Connections {
 			if int(candidate.Metadata.SourcePort) != local.Port {
 				continue
@@ -107,8 +129,12 @@ func (c *Client) tunnelRoute(ctx context.Context, conn net.Conn, exact bool, exp
 			if candidate.Metadata.InboundPort != 0 && int(candidate.Metadata.InboundPort) != remote.Port {
 				continue
 			}
-			if exact && (candidate.Metadata.InboundPort == 0 || matched != nil || len(candidate.Chains) != len(expected)) {
-				return nil, errors.New("cannot uniquely establish the exact exit route")
+			if !exact && found {
+				matched.EntryIP = ""
+				continue
+			}
+			if exact && (candidate.Metadata.InboundPort == 0 || found || len(candidate.Chains) != len(expected)) {
+				return TunnelProof{}, errors.New("cannot uniquely establish the exact exit route")
 			}
 			for _, name := range expected {
 				if !slices.Contains(candidate.Chains, name) {
@@ -116,20 +142,21 @@ func (c *Client) tunnelRoute(ctx context.Context, conn net.Conn, exact bool, exp
 					for i, chain := range candidate.Chains {
 						quoted[i] = model.QuoteName(chain)
 					}
-					return nil, fmt.Errorf("live tunnel %d used chains [%s], missing %s", local.Port, strings.Join(quoted, ", "), model.QuoteName(name))
+					return TunnelProof{}, fmt.Errorf("live tunnel %d used chains [%s], missing %s", local.Port, strings.Join(quoted, ", "), model.QuoteName(name))
 				}
 			}
-			if !exact {
-				return candidate.Chains, nil
+			matched.Chains = candidate.Chains
+			found = true
+			if candidate.Metadata.InboundPort != 0 && strings.EqualFold(string(candidate.Metadata.Network), "tcp") {
+				matched.EntryIP = model.PublicPeerIP(string(candidate.Metadata.Peer))
 			}
-			matched = candidate.Chains
 		}
-		if matched != nil {
+		if found {
 			return matched, nil
 		}
 		select {
 		case <-ctx.Done():
-			return nil, fmt.Errorf("live tunnel from port %d to inbound %d could not be verified: %w", local.Port, remote.Port, ctx.Err())
+			return TunnelProof{}, fmt.Errorf("live tunnel from port %d to inbound %d could not be verified: %w", local.Port, remote.Port, ctx.Err())
 		case <-ticker.C:
 		}
 	}

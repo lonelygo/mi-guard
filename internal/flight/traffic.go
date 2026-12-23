@@ -20,12 +20,13 @@ import (
 	"github.com/lonelygo/mi-guard/internal/config"
 	"github.com/lonelygo/mi-guard/internal/history"
 	"github.com/lonelygo/mi-guard/internal/mihomo"
+	"github.com/lonelygo/mi-guard/internal/model"
 )
 
 type source interface {
 	ActiveTraffic(context.Context) (mihomo.TrafficSnapshot, error)
 }
-type route struct{ label, entry, via, provenance, target, hops string }
+type route struct{ label, entry, via, provenance, target, hops, entryIP string }
 type count struct{ up, down, connections int64 }
 type reading struct {
 	r route
@@ -175,9 +176,13 @@ func (m *Monitor) project(connections []mihomo.TrafficConnection, detailed bool)
 			if r.target == "" {
 				r.target = m.locate(c.Metadata.Peer)
 			}
-		case "", "REJECT", "REJECT-DROP", "PASS":
+		case "", "REJECT", "REJECT-DROP", "PASS", "DNS", "REJECTDROP":
 		default:
-			r.entry = m.locate(c.Metadata.Peer)
+			ip := model.PublicPeerIP(c.Metadata.Peer)
+			r.entry = m.locate(ip)
+			if detailed {
+				r.entryIP = ip
+			}
 		}
 		out[c.ID] = reading{r: r, count: count{up: c.Upload, down: c.Download, connections: 1}, start: c.Start, sourceIndex: i}
 	}
@@ -310,6 +315,7 @@ type liveRow struct {
 	Recent          *volume       `json:"recent,omitempty"`
 	ConfiguredFront string        `json:"configuredFront,omitempty"`
 	ObservedExit    *observedExit `json:"observedExit,omitempty"`
+	EntryIP         string        `json:"entryIP,omitempty"`
 }
 type pastRow struct {
 	pathRow
@@ -386,7 +392,7 @@ func (m *Monitor) projectFrame(now time.Time, raw mihomo.TrafficSnapshot, err er
 		if session != nil {
 			index[r] = len(f.Live)
 		}
-		live := liveRow{pathRow: row(r, n), ID: routeID(r), Active: n.connections}
+		live := liveRow{pathRow: row(r, n), ID: routeID(r), Active: n.connections, EntryIP: r.entryIP}
 		if front := configuredFronts[r]; front != "" {
 			live.ConfiguredFront = cleanLabel(front, true)
 		}
@@ -403,6 +409,9 @@ func routeID(r route) string {
 	parts := []string{r.label, r.entry, r.via, r.provenance, r.target}
 	if r.hops != "" {
 		parts = append(parts, r.hops)
+	}
+	if r.entryIP != "" {
+		parts = append(parts, "peer="+r.entryIP)
 	}
 	key := sha256.Sum256([]byte(strings.Join(parts, "\x00")))
 	return hex.EncodeToString(key[:12])

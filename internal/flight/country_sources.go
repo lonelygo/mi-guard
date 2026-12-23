@@ -7,7 +7,30 @@ import (
 	"slices"
 	"strings"
 	"sync"
+
+	"github.com/lonelygo/mi-guard/internal/config"
+	"github.com/lonelygo/mi-guard/internal/model"
 )
+
+// EntryCountries uses the same offline sources as the live map. No DNS or
+// remote address lookup. A database upgrade can revise a historical label.
+func EntryCountries(c config.Config, ips []string) map[string]string {
+	if len(ips) == 0 {
+		return nil
+	}
+	db := discoverCountry(c.FlightMap.CountryDB, c.FlightMap.CoreRelativeCountryDB, c.Mihomo.ConfigPath)
+	defer db.close()
+	countries := make(map[string]string)
+	for _, ip := range ips {
+		if _, cached := countries[ip]; cached {
+			continue
+		}
+		if canonical, ok := model.CanonicalPublicIP(ip); ok && canonical == ip {
+			countries[ip] = db.country(netip.MustParseAddr(canonical))
+		}
+	}
+	return countries
+}
 
 type countryLookup interface {
 	country(netip.Addr) string

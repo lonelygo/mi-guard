@@ -101,7 +101,7 @@ struct ExitMapContent: View {
             }
             summary(index)
             GeometryReader { proxy in
-                let detailHeight = min(325, max(224, proxy.size.height * 0.42))
+                let detailHeight = min(366, max(246, proxy.size.height * 0.46))
                 VStack(alignment: .leading, spacing: 11) {
                     ExitRegionMap(index: index, filter: $filter)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -155,7 +155,7 @@ struct ExitMapContent: View {
             }
             HStack(spacing: 4) {
                 Image(systemName: "magnifyingglass").flightSecondaryText()
-                TextField("IP、节点或城市", text: $filter.search).textFieldStyle(.plain)
+                TextField("接入 / 出口 IP、节点或城市", text: $filter.search).textFieldStyle(.plain)
                 if !filter.search.isEmpty {
                     Button { filter.search = "" } label: { Image(systemName: "xmark.circle.fill") }
                         .buttonStyle(.plain).accessibilityLabel("清除搜索")
@@ -207,7 +207,8 @@ struct ExitMapContent: View {
                         Text("美国出口按实测 IP 在本机估算城市。点城市放大美国地图，点另一座城市查看对应 IP。没有城市数据时只显示美国。其他地区按 Cloudflare 返回的国家或地区汇总。")
                         Text("城市标记表示大致范围，无法确认具体机房。CF 接入点只表示处理请求的 Cloudflare 机房。")
                         Text("每个节点取最近一次实测 IP，按地址去重。已选表示内核组的当前选择。超过 24 小时的观测会标为旧记录。")
-                        Text("Google 地区来自同一条线路的匿名条款页。带宽和 HTTP 204 延迟来自独立的节点测速。")
+                        Text("测速接入取自下载连接，探测接入取自出口探测，地区按本机 IP 库估算。× 表示流数。HTTP 204 延迟单独测量。Google 地区来自同一线路的匿名条款页。")
+                        Text("同一出口可能有不同接入。IP 和地区不能确认实际中转路径，测速时的出口也可能与最近观测不同。")
                         Text("城市估算源自 [DB-IP](https://db-ip.com/db/download/ip-to-city-lite) 2026 年 12 月离线库（[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)），仅保留美国范围并对坐标取整到 0.1°。州界来自 Natural Earth。")
                         Text("清单更新于 " + DashboardFormat.stamp.string(from: report.generatedAt)).flightSecondaryText()
                     }.font(.callout).fixedSize(horizontal: false, vertical: true)

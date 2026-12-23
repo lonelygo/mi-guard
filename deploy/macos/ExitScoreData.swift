@@ -132,6 +132,12 @@ struct ExitReading: Decodable, Sendable {
     let node: String
     let source, ip, cf, google, colo, reason: String?
     let traceAt: Date?
+    var entryIP: String? = nil
+    var entryCountry: String? = nil
+
+    var entry: ProxyEntry? {
+        entryIP.map { ProxyEntry(ip: $0, country: entryCountry, streams: 1) }
+    }
 
     var sourceLabel: String {
         switch source {

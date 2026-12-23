@@ -2,6 +2,20 @@ package model
 
 import "testing"
 
+func TestPublicPeerIP(t *testing.T) {
+	for input, want := range map[string]string{
+		"8.8.8.8": "8.8.8.8", "8.8.8.8:443": "8.8.8.8",
+		"[2606:4700:4700:0::1111]:443": "2606:4700:4700::1111", "[2606:4700::1]": "2606:4700::1",
+		"2606:4700::1%en0": "", "1.1.1.1:0": "", "1.1.1.1:foo": "", "10.2.3.4:443": "",
+		"localhost": "", "relay.example:443": "", "::ffff:127.0.0.1": "", "198.18.0.1:443": "",
+		"192.0.2.1": "", "100.64.0.1": "", "169.254.2.3": "", "1.1.1.1/path": "",
+	} {
+		if got := PublicPeerIP(input); got != want {
+			t.Errorf("PublicPeerIP(%q)=%q, want %q", input, got, want)
+		}
+	}
+}
+
 func TestCanonicalPublicIP(t *testing.T) {
 	t.Parallel()
 	tests := []struct {

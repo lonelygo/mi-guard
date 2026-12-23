@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/lonelygo/mi-guard/internal/config"
 	"github.com/lonelygo/mi-guard/internal/guard"
 	"github.com/lonelygo/mi-guard/internal/history"
 	"github.com/lonelygo/mi-guard/internal/model"
@@ -38,7 +39,7 @@ func TestExitMapMergesOnlyDirectAliasesAndKeepsLastAttempt(t *testing.T) {
 		{At: before, Node: "b", Kind: "sweep", Scope: "front", Profile: profile, Attempts: 2, Mbps: 99},
 		{At: now, Node: "b", Kind: "quick", Scope: "front", Profile: profile, Attempts: 2, Failures: 1, LatencyMS: 0, Error: "failed"},
 	}
-	rows, changes := mapExitRows(groups, live, events, samples, now)
+	rows, changes := mapExitRows(groups, live, events, samples, now, nil)
 	if len(rows) != 4 || rows[0].Name != "a" || !slices.Equal(rows[0].Groups, []string{"front", "direct"}) ||
 		rows[0].Trace.IP != "8.8.8.8" || rows[0].LastAttempt.Reason != "timeout" || rows[0].Trace.Google != "US" ||
 		rows[0].Measurement.Mbps != 7.2 || *rows[0].Measurement.Delay != 157 || !rows[0].ChangedAt.Equal(after) ||
@@ -52,9 +53,38 @@ func TestExitMapMergesOnlyDirectAliasesAndKeepsLastAttempt(t *testing.T) {
 	if encoded, err := json.Marshal(rows); err != nil || !json.Valid(encoded) {
 		t.Fatal(err)
 	}
-	archive, _ := mapExitRows(nil, nil, events, samples, now)
+	archive, _ := mapExitRows(nil, nil, events, samples, now, nil)
 	if len(archive) != 4 || archive[2].Name != "gone" || len(archive[0].Selected) != 0 {
 		t.Fatalf("offline lost history / invented selection: %+v", archive)
+	}
+}
+
+func TestEntryAddressesStayWithTheirOwnEvidence(t *testing.T) {
+	now := time.Now().UTC()
+	events := []history.ScoreEvent{
+		{Kind: history.ScoreExit, Group: "G", Node: "a", At: now, TraceAt: &now, IP: "8.8.8.8", EntryIP: "1.1.1.1"},
+		{Kind: history.ScoreExit, Group: "G", Node: "b", At: now, TraceAt: &now, IP: "8.8.8.8"},
+		{Kind: history.ScoreExit, Group: "G", Node: "c", At: now, EntryIP: "4.2.2.2", Google: "US"},
+		{Kind: history.ScoreExit, Group: "G", Node: "a", Chain: "W", At: now, TraceAt: &now, IP: "8.8.8.8", EntryIP: "1.1.1.1"},
+	}
+	sample := model.Sample{At: now, Node: "a", Kind: "bench", Scope: "front", Mbps: 42,
+		Profile:  model.DownloadProfile{Streams: 3, TotalBytes: 1024, Target: "target"},
+		EntryIPs: [model.MaxDownloadStreams]string{"9.9.9.9", "4.2.2.2", "9.9.9.9"}}
+	regions := locateEntries(config.Config{}, events, []model.Sample{sample})
+	regions["9.9.9.9"] = "HK"
+	rows, _ := mapExitRows(nil, nil, events, []model.Sample{sample}, now, regions)
+	want := []entryLocation{{"9.9.9.9", "HK", 2}, {"4.2.2.2", "", 1}}
+	if rows[0].Trace.EntryIP != "1.1.1.1" || !slices.Equal(rows[0].Measurement.Entries, want) || !slices.Equal(dashboardSample(sample, regions).Entries, want) {
+		t.Fatalf("wrong peer attribution: %+v %+v", rows[0].Trace, rows[0].Measurement)
+	}
+	for _, e := range events[1:] {
+		if e.EntryIP != "" || e.EntryCountry != "" {
+			t.Fatalf("invented a peer from sibling, chain or region lookup: %+v", e)
+		}
+	}
+	sample.EntryIPs[2] = ""
+	if len(downloadEntries(sample, regions)) != 0 {
+		t.Fatal("showed partial peers")
 	}
 }
 

@@ -423,16 +423,10 @@ func (r *Runner) verifyDirectExit(ctx context.Context, group string, original, b
 }
 
 func (r *Runner) inspectExit(ctx context.Context, target ExitTarget, node, proxyURL string, google countryLookup, hops ...string) (history.ExitObservation, error) {
-	check := r.route(hops...)
-	if google != nil {
-		if node != target.Current {
-			return history.ExitObservation{}, ErrExitChanged
-		}
-		check = func(ctx context.Context, conn net.Conn) error {
-			return r.Core.VerifyExactRoute(ctx, conn, hops...)
-		}
+	if google != nil && node != target.Current {
+		return history.ExitObservation{}, ErrExitChanged
 	}
-	trace, err := r.observeTrace(ctx, proxyURL, check)
+	trace, err := r.observeTrace(ctx, proxyURL, google != nil, hops...)
 	if err != nil {
 		return history.ExitObservation{}, err
 	}
@@ -440,7 +434,9 @@ func (r *Runner) inspectExit(ctx context.Context, target ExitTarget, node, proxy
 	if google == nil {
 		return observation, nil
 	}
-	observation.Google, err = r.queryGoogleRegion(ctx, proxyURL, google, check)
+	observation.Google, err = r.queryGoogleRegion(ctx, proxyURL, google, func(ctx context.Context, conn net.Conn) error {
+		return r.Core.VerifyExactRoute(ctx, conn, hops...)
+	})
 	return observation, err
 }
 
@@ -476,12 +472,18 @@ func (r *Runner) queryGoogleRegion(ctx context.Context, proxyURL string, lookup 
 	return &region, ctx.Err()
 }
 
-func (r *Runner) observeTrace(ctx context.Context, proxyURL string, check probe.RouteCheck) (probe.ExitResult, error) {
+func (r *Runner) observeTrace(ctx context.Context, proxyURL string, exact bool, hops ...string) (probe.ExitResult, error) {
 	if strings.TrimSpace(r.Cfg.Speed.TraceURL) == "" {
 		return probe.ExitResult{}, ErrExitConfiguration
 	}
 	var result probe.ExitResult
 	var err error
+	var entryIP string
+	check := func(ctx context.Context, conn net.Conn) error {
+		proof, err := r.Core.VerifiedTunnel(ctx, conn, exact, hops...)
+		entryIP = proof.EntryIP
+		return err
+	}
 	if r.exitCheck != nil {
 		result, err = r.exitCheck(ctx, proxyURL, r.Cfg.Speed.TraceURL, r.Cfg.Speed.Timeout, check)
 	} else {
@@ -490,6 +492,7 @@ func (r *Runner) observeTrace(ctx context.Context, proxyURL string, check probe.
 	if errors.Is(err, probe.ErrNoPublicExit) {
 		return probe.ExitResult{}, errors.Join(ErrExitNoPublicIP, err)
 	}
+	result.EntryIP = entryIP
 	return result, err
 }
 
@@ -505,9 +508,13 @@ func (r *Runner) recordOrdinaryExit(ctx context.Context, observation history.Exi
 }
 
 func exitObservation(group, chain, node string, result probe.ExitResult) history.ExitObservation {
+	if chain != "" {
+		result.EntryIP = ""
+	}
 	return history.ExitObservation{
 		Group: group, Chain: chain, Node: node, At: time.Now().UTC(),
-		IP: result.IP, Country: result.Country, Colo: result.Colo, Warp: result.Warp,
+		EntryIP: result.EntryIP,
+		IP:      result.IP, Country: result.Country, Colo: result.Colo, Warp: result.Warp,
 	}
 }
 

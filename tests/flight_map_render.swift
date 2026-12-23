@@ -92,6 +92,7 @@ private enum FlightMapRenderTest {
             _ = try textPointCaseInsensitive(containing: "Studio", in: view)
             _ = try textPointCaseInsensitive(containing: "api.example:443", in: view)
             _ = try textPointCaseInsensitive(containing: "192.0.2.20", in: view)
+            _ = try textPointCaseInsensitive(containing: "198.51.100.31", in: view)
             if !compact {
                 try click(try textPoint(containing: "只看跨线", in: view), in: window)
                 try settle(view)
@@ -585,9 +586,11 @@ private enum FlightMapRenderTest {
         "generatedAt":"2026-12-23T06:00:00Z","online":true,"preferredOriginID":"CN",
         "live":[
             {"id":"api","chain":"AI → 🇺🇲 US-Stable → US 03","hops":["AI","🇺🇲 US-Stable","US 03"],
+             "entryIP":"198.51.100.31",
              "observedExit":{"ip":"192.0.2.20","country":"US","colo":"IAD","at":"2026-12-23T05:57:17Z"},
              "entry":{"id":"JP","name":"JP"},"target":{"id":"US","name":"US"},"downloadBytes":20000000,"activeConnections":2,"recent":{"up":2000,"down":1400000}},
             {"id":"login","chain":"Google → 🇺🇲 US-Stable → US 01","hops":["Google","🇺🇲 US-Stable","US 01"],
+             "entryIP":"2001:db8:fffe:bbbb:aaaa:ffee:1234:5678",
              "observedExit":{"ip":"192.0.2.20","country":"US","colo":"IAD","at":"2026-12-23T05:58:09Z"},
              "entry":{"id":"HK","name":"HK"},"target":{"id":"US","name":"US"},"downloadBytes":500000,"activeConnections":1,"recent":{"up":4000,"down":8000}},
             {"id":"media","chain":"媒体 → 🇸🇬 狮城节点 → SG 04","hops":["媒体","🇸🇬 狮城节点","SG 04"],

@@ -14,12 +14,13 @@ import (
 const maxProbeBody = 64 << 10
 
 type GeoResult struct {
-	Domain string
-	IP     string
-	Colo   string
-	Loc    string
-	Warp   string
-	OK     bool
+	EntryIP string
+	Domain  string
+	IP      string
+	Colo    string
+	Loc     string
+	Warp    string
+	OK      bool
 }
 
 func Geo(ctx context.Context, proxyURL, geoURL, traceURL, expected string, timeout time.Duration) (GeoResult, error) {

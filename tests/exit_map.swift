@@ -9,11 +9,13 @@ func testExitMap(in directory: URL, preferences: UserDefaults) throws {
     func node(_ name: String, _ address: String?, _ cf: String, _ google: String?, chain: String? = nil) -> ExitMapReport.Node {
         let trace = address.map {
             ExitReading(at: now, node: name, source: "survey", ip: $0, cf: cf, google: google, colo: "TPE",
-                        reason: nil, traceAt: name == "A" ? old : now)
+                        reason: nil, traceAt: name == "A" ? old : now, entryIP: name == "A" ? "198.51.100.10" : nil,
+                        entryCountry: name == "A" ? "HK" : nil)
         }
         return ExitMapReport.Node(name: name, chain: chain, groups: ["direct", "alias"], selected: ["direct"], trace: trace,
                                   lastAttempt: nil, measurement: .init(at: old, kind: "sweep", streams: 1, bytes: 4096,
-                                                                      mbps: 14.5, delayMs: 175), changedAt: now)
+                                                                      mbps: 14.5, delayMs: 175,
+                                                                      entries: name == "A" ? [ProxyEntry(ip: "198.51.100.20", country: "JP", streams: 1)] : nil), changedAt: now)
     }
     let report = ExitMapReport(generatedAt: now, online: true, groups: nil,
         nodes: [node("A", ip, "US", "US"), node("B", ip, "US", "CN"), node("C", v6, "SG", nil),
@@ -26,6 +28,12 @@ func testExitMap(in directory: URL, preferences: UserDefaults) throws {
     precondition(!report.canSurvey(.init(name: "direct", current: "A", nodes: ["A"], chain: nil, expected: nil, surveyCount: 1)))
     let matches = ExitMapIndex(report: report, filter: ExitMapFilter(search: "b", mismatchesOnly: true))
     precondition(matches.selection?.nodes.map(\.name) == ["A", "B"])
+    precondition(matches.selection?.entryCount == 1) // Pre-change measurement is visible but cannot explain the current exit.
+    for term in ["198.51.100.10", "198.51.100.20", "HK", "JP"] {
+        let found = ExitMapIndex(report: report, filter: ExitMapFilter(search: term))
+        precondition(found.selection?.nodes.map(\.name) == ["A", "B"])
+        precondition(found.selection?.nodes.first?.sameEntry == false)
+    }
     precondition(matches.selection?.nodes.first?.stale(at: now) == true && matches.selection?.nodes.first?.beforeChange == true)
     let other = ExitMapIndex(report: report, filter: ExitMapFilter(group: "alias", country: "SG"))
     precondition(other.selection?.id == v6 && other.selection?.hasSelection == false && other.selection?.mismatch == false)

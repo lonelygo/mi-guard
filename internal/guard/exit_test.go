@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"net"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -19,6 +20,111 @@ import (
 	"github.com/lonelygo/mi-guard/internal/model"
 	"github.com/lonelygo/mi-guard/internal/probe"
 )
+
+func TestTraceRetainsOnlyTheVerifiedDirectPeer(t *testing.T) {
+	fixture, server := newControllerFixture(t)
+	r := exitTestRunner(t, fixture, server, false)
+	ctx := t.Context()
+	const proxy = "http://127.0.0.1:17987"
+	result := probe.ExitResult{EntryIP: "1.1.1.1:443", IP: "8.8.8.8", Country: "US"}
+	r.exitCheck = checkedExit(fixture, proxy, []string{"a", "bench"}, result, nil)
+	got, err := r.inspectExit(ctx, ExitTarget{Group: "direct", Current: "a"}, "a", proxy, nil, "bench", "a")
+	if err != nil || got.EntryIP != "1.1.1.1" || got.IP != result.IP {
+		t.Fatalf("paired trace: %+v %v", got, err)
+	}
+	if err := r.Store.RecordExit(ctx, got); err != nil {
+		t.Fatal(err)
+	}
+	events, err := r.Store.Scores(ctx, got.At.Add(-time.Second), got.At.Add(time.Second))
+	if err != nil || len(events.Events) != 1 || events.Events[0].EntryIP != got.EntryIP || events.Events[0].IP != got.IP {
+		t.Fatalf("missing paired peer: %+v %v", events, err)
+	}
+	if got := exitObservation("warp", "chain", "a", result); got.EntryIP != "" {
+		t.Fatalf("chain attributed to front: %+v", got)
+	}
+}
+
+func TestMeasureUsesDownloadSocketsAndKeepsBudgetIndependent(t *testing.T) {
+	fixture, server := newControllerFixture(t)
+	r := testRunner(t, fixture, server)
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.Method == http.MethodConnect {
+			_, port, _ := net.SplitHostPort(req.RemoteAddr)
+			local := req.Context().Value(http.LocalAddrContextKey).(*net.TCPAddr)
+			fixture.mu.Lock()
+			peer := []string{"9.9.9.9:443", "1.1.1.1:443"}[len(fixture.connections)%2]
+			fixture.connections = append(fixture.connections, map[string]any{
+				"chains":   []string{"b", "bench"},
+				"metadata": map[string]any{"network": "tcp", "sourcePort": port, "inboundPort": local.Port, "remoteDestination": peer},
+			})
+			fixture.mu.Unlock()
+			// Serve the test body through this exact CONNECT socket. There
+			// is no outbound connection and no request to a real server.
+			conn, rw, err := w.(http.Hijacker).Hijack()
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			defer conn.Close()
+			_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
+			_, _ = rw.WriteString("HTTP/1.1 200 Connection established\r\n\r\n")
+			_ = rw.Flush()
+			get, err := http.ReadRequest(rw.Reader)
+			if err != nil || get.Method != http.MethodGet {
+				t.Errorf("expected a tunneled GET: %v", err)
+				return
+			}
+			_ = get.Body.Close()
+			_, _ = rw.WriteString("HTTP/1.1 200 OK\r\nContent-Length: 1024\r\n\r\n")
+			_, _ = rw.Write(make([]byte, 1024))
+			_ = rw.Flush()
+			return
+		}
+		t.Errorf("unexpected method %s", req.Method)
+	}))
+	defer proxy.Close()
+	r.Cfg.Mihomo.TestProxy = proxy.URL
+	r.Cfg.Speed.URL = "http://download.example/file"
+	r.Cfg.Speed.BenchStreams = 2
+	r.Cfg.Speed.MonthlyBytes = 1 << 20
+	r.Cfg.Speed.Timeout = 5 * time.Second
+	ctx := t.Context()
+	s, err := r.Measure(ctx, "b", "bench", 2048)
+	if err != nil || s.Error != "" || s.Mbps <= 0 || s.EntryIPs[0] != "1.1.1.1" || s.EntryIPs[1] != "9.9.9.9" {
+		t.Fatalf("measurement %+v err=%v", s, err)
+	}
+	snap, err := r.Store.ReadOnlySnapshot()
+	if err != nil || len(snap.Samples) != 1 || snap.UsedBytes != 2048 || snap.PendingBytes != 0 {
+		t.Fatal(snap, err)
+	}
+	if err := r.Store.LoadDownloadEntries(ctx, snap.Samples); err != nil || snap.Samples[0].EntryIPs != s.EntryIPs {
+		t.Fatal(snap.Samples, err)
+	}
+	fixture.mu.Lock()
+	defer fixture.mu.Unlock()
+	if len(fixture.connections) != 2 || len(fixture.delayNames) != 1 || fixture.proxies["bench"].Now != "a" || fixture.proxies["direct"].Now != "a" {
+		t.Fatal("unexpected probe or selector change")
+	}
+}
+
+func TestDownloadPeersPreserveEveryStreamOrNone(t *testing.T) {
+	var peers downloadPeers
+	done := make(chan struct{}, 3)
+	for _, ip := range []string{"8.8.8.8", "1.1.1.1", "8.8.8.8"} {
+		go func() { peers.add(ip); done <- struct{}{} }()
+	}
+	for range 3 {
+		<-done
+	}
+	want := [model.MaxDownloadStreams]string{"1.1.1.1", "8.8.8.8", "8.8.8.8"}
+	if peers.complete(3) != want || peers.complete(2)[0] != "" || peers.complete(4)[0] != "" {
+		t.Fatalf("wrong per-stream proof: %v", peers.ips)
+	}
+	peers.add("")
+	if peers.complete(4)[0] != "" {
+		t.Fatal("accepted partial download proof")
+	}
+}
 
 func TestExitTargetsExposeManagedCurrentAndOrdinaryDirectLeaves(t *testing.T) {
 	fixture, server := newControllerFixture(t)
@@ -768,7 +874,7 @@ func checkedExit(fixture *controllerFixture, wantProxy string, chains []string, 
 		fixture.mu.Lock()
 		fixture.connections = []any{map[string]any{
 			"chains":   chains,
-			"metadata": map[string]any{"sourcePort": local.Port, "inboundPort": remote.Port},
+			"metadata": map[string]any{"sourcePort": local.Port, "inboundPort": remote.Port, "network": "tcp", "remoteDestination": result.EntryIP},
 		}}
 		fixture.mu.Unlock()
 		if err := check(ctx, connection); err != nil {

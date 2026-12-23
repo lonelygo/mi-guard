@@ -6,10 +6,45 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 )
+
+func TestVerifiedTunnelBindsEntryToOneProvenTCPTracker(t *testing.T) {
+	conn, closePair := tcpPair(t)
+	defer closePair()
+	source := conn.LocalAddr().(*net.TCPAddr).Port
+	inbound := conn.RemoteAddr().(*net.TCPAddr).Port
+	tracker := func(port int, network, peer string) string {
+		return fmt.Sprintf("{\"metadata\":{\"network\":%q,\"remoteDestination\":%q,\"sourcePort\":%d,\"inboundPort\":%d},\"chains\":[\"leaf\",\"bench\"]}", network, peer, source, port)
+	}
+	right := tracker(inbound, "tcp", "1.1.1.1:8443")
+	for _, tc := range []struct {
+		name, rows, want string
+	}{
+		{"matched", tracker(inbound%65535+1, "tcp", "8.8.8.8") + "," + right, "1.1.1.1"},
+		{"no listener", tracker(0, "tcp", "8.8.8.8"), ""},
+		{"unknown", tracker(inbound, "tcp", "unresolved.example"), ""},
+		{"unexpected peer format", strings.Replace(right, `"1.1.1.1:8443"`, `{"address":"1.1.1.1"}`, 1), ""},
+		{"unexpected network format", strings.Replace(right, `"tcp"`, `42`, 1), ""},
+		{"private", tracker(inbound, "tcp", "10.0.0.3"), ""},
+		{"udp", tracker(inbound, "udp", "1.0.0.1"), ""},
+		{"ambiguous", right + "," + tracker(inbound, "tcp", "8.8.8.8"), ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				fmt.Fprintf(w, "{\"connections\":[%s]}", tc.rows)
+			}))
+			defer server.Close()
+			proof, err := New(server.URL, "").VerifiedTunnel(context.Background(), conn, false, "bench", "leaf")
+			if err != nil || proof.EntryIP != tc.want || len(proof.Chains) != 2 {
+				t.Fatalf("got %#v %v", proof, err)
+			}
+		})
+	}
+}
 
 func TestVerifyRoutePollsForMatchingLiveTracker(t *testing.T) {
 	t.Parallel()

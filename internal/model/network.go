@@ -5,6 +5,25 @@ import (
 	"strings"
 )
 
+// PublicPeerIP accepts only a literal tracker peer. Resolving the server name
+// later could identify a different address from the one the tunnel used.
+func PublicPeerIP(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if peer, err := netip.ParseAddrPort(raw); err == nil {
+		if peer.Port() == 0 {
+			return ""
+		}
+		raw = peer.Addr().String()
+	} else if strings.HasPrefix(raw, "[") && strings.HasSuffix(raw, "]") {
+		raw = raw[1 : len(raw)-1]
+	}
+	if strings.Contains(raw, "%") {
+		return ""
+	}
+	ip, _ := CanonicalPublicIP(raw)
+	return ip
+}
+
 // CanonicalPublicIP returns the canonical text form of a public unicast IP.
 // It deliberately rejects private, shared, documentation, benchmark and other
 // non-routable ranges so telemetry cannot persist an internal endpoint as an

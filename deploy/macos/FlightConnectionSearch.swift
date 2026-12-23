@@ -21,8 +21,8 @@ struct FlightSearchField: NSViewRepresentable {
         context.coordinator.text = $text
         let composing = (field.currentEditor() as? NSTextView)?.hasMarkedText() == true
         if !composing && field.stringValue != text { field.stringValue = text }
-        field.placeholderString = regex ? "搜索实时连接（正则表达式）" : "搜索应用、目标、出口 IP、规则或链路"
-        field.toolTip = "查找实时连接（⌘F）。支持应用、进程、目标、端口、观测出口 IP、协议、规则和节点名。"
+        field.placeholderString = regex ? "搜索实时连接（正则表达式）" : "搜索应用、目标、接入或出口 IP、规则或链路"
+        field.toolTip = "查找实时连接（⌘F）。支持应用、进程、目标、端口、代理接入和观测出口的 IP 或地区、协议、规则和节点名。"
     }
 
     func makeCoordinator() -> Coordinator { Coordinator(text: $text) }

@@ -40,7 +40,7 @@ struct FlightActivityStrip: View {
             } label: {
                 Label("应用路径", systemImage: "square.stack.3d.up")
             }
-            .help("按应用查看请求、命中规则、实际线路和观测出口 IP")
+            .help("按应用查看请求、命中规则、代理接入 IP 和观测出口 IP")
             Button {
                 showingConnections = !showingConnections || showingApps
                 showingApps = false
@@ -134,7 +134,9 @@ struct FlightConnectionsInspector: View {
                                     if let front = route?.configuredFront {
                                         Text(verbatim: "配置前置 · \(front)").font(.caption).flightSecondaryText()
                                     }
-                                    if let observation = route?.observedExit { FlightExitLabel(observation: observation) }
+                                    if let route, route.hasProxy {
+                                        FlightEndpointLabels(entry: route.entry, entryIP: route.entryIP, observation: route.observedExit)
+                                    }
                                     let attributes = [item.application == item.process ? nil : item.application, item.process, item.inbound?.uppercased() == "INNER" ? "内核内部" : item.inbound, item.matchedRule]
                                         .compactMap { $0 }.filter { !$0.isEmpty }
                                     if !attributes.isEmpty {

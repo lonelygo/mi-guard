@@ -632,7 +632,7 @@ func (d *daemonRuntime) maybeGeoCheck(ctx context.Context, group config.Group, c
 		} else {
 			observation := history.ExitObservation{
 				Group: group.Name, Chain: identity.chain, Node: current, At: time.Now().UTC(),
-				IP: result.IP, Country: result.Loc, Colo: result.Colo, Warp: result.Warp,
+				IP: result.IP, Country: result.Loc, Colo: result.Colo, Warp: result.Warp, EntryIP: result.EntryIP,
 			}
 			if err := d.runner.Store.RecordExitFrom(ctx, observation, history.ScoreCurrent); err != nil {
 				d.runner.logWarn("record exit observation failed", "group", group.Name, "error", err)

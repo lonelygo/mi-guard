@@ -13,7 +13,69 @@ import (
 	"errors"
 	"sort"
 	"time"
+
+	"github.com/lonelygo/mi-guard/internal/model"
 )
+
+// LoadTraceEntries is only for the dashboard. The latest address and the
+// Google check can be updated independently, including on older daemons.
+// An IP match alone is insufficient to reuse a peer from an earlier probe.
+func (s *Store) LoadTraceEntries(ctx context.Context, exits []ExitObservation) error {
+	if len(exits) == 0 {
+		return nil
+	}
+	db, ok, err := s.openAnalytics(false)
+	if err != nil || !ok {
+		return err
+	}
+	defer closeAnalytics(db)
+	if exists, err := analyticsTableExists(db, "score_events"); err != nil || !exists {
+		return err
+	}
+	stmt, err := prepare(db, `SELECT document FROM score_events WHERE
+		at_ns IN (?,?) AND kind='exit' AND group_name=? AND chain='' AND node=?`)
+	if err != nil {
+		return err
+	}
+	defer C.sqlite3_finalize(stmt)
+	cutoff := s.now().Add(-ScoreRetention)
+	for i := range exits {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		o := &exits[i]
+		o.EntryIP = ""
+		if o.Chain != "" || o.At.Before(cutoff) {
+			continue
+		}
+		// The score journal is indexed by Google completion time when paired.
+		at := o.At
+		if o.Google != nil {
+			at = o.Google.At
+		}
+		C.sqlite3_reset(stmt)
+		if err := bind(stmt, o.At.UnixNano(), at.UnixNano(), o.Group, o.Node); err != nil {
+			return err
+		}
+		for {
+			code := C.sqlite3_step(stmt)
+			if code == C.SQLITE_DONE {
+				break
+			}
+			if code != C.SQLITE_ROW {
+				return sqliteError(db, "read trace peer", code)
+			}
+			var event ScoreEvent
+			if json.Unmarshal(columnBytes(stmt, 0), &event) == nil && event.TraceAt != nil &&
+				event.TraceAt.Equal(o.At) && event.IP == o.IP && event.Node == o.Node &&
+				event.Group == o.Group && event.Chain == "" && event.Kind == ScoreExit {
+				o.EntryIP = model.PublicPeerIP(event.EntryIP)
+				break
+			}
+		}
+	}
+	return nil
+}
 
 // This schema is additive. Old daemons can still read and update the v1
 // tables. A newly upgraded reader can display v0.7.5 without writing anything.
@@ -53,7 +115,10 @@ func ensureScores(ctx context.Context, db *C.sqlite3, now time.Time) error {
 		}
 	}
 	cutoff := now.Add(-ScoreRetention).UnixNano()
-	if err := execSQL(db, stabilitySchema); err != nil {
+	if err := execSQL(db, stabilitySchema+downloadEntrySchema); err != nil {
+		return err
+	}
+	if _, err := execChanged(db, "DELETE FROM download_entries WHERE at_ns < ?", cutoff); err != nil {
 		return err
 	}
 	if _, err := execChanged(db, "DELETE FROM stability_events WHERE at_ns < ?", cutoff); err != nil {

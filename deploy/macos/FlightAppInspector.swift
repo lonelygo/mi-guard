@@ -1,24 +1,57 @@
 import SwiftUI
 
-struct FlightExitLabel: View {
-    let observation: FlightObservedExit
+struct FlightEndpointLabels: View {
+    let entry: FlightPlace?
+    let entryIP: String?
+    let observation: FlightObservedExit?
     var geography: String? = nil
-    @Environment(\.flightUsesDracula) private var dracula
+
+    private var roles: String {
+        var parts = [String]()
+        if let entry, geography == nil || entry.coordinate == nil {
+            parts.append("代理接入 " + (entry.countryCode ?? entry.id))
+        } else if entry == nil && entryIP != nil {
+            parts.append("代理接入地区未知")
+        }
+        if let geography, !geography.isEmpty { parts.append(geography) }
+        if let observation, geography?.isEmpty != false {
+            parts.append("观测出口 " + (observation.country ?? "地区未知"))
+        }
+        return parts.joined(separator: " → ")
+    }
 
     var body: some View {
-        let time = observation.at.formatted(date: .omitted, time: .standard)
-        let place = [observation.country, observation.colo].compactMap { $0 }.joined(separator: " · ")
-        let label = geography ?? "观测出口 \(observation.place?.id ?? "地区未知")"
         VStack(alignment: .leading, spacing: 3) {
-            HStack(spacing: 8) {
-                Text(verbatim: label).font(.caption.weight(.medium)).lineLimit(2)
-                Text(time).font(.caption.monospacedDigit()).flightSecondaryText().fixedSize()
+            if !roles.isEmpty || observation != nil {
+                HStack(spacing: 8) {
+                    Text(verbatim: roles).font(.caption.weight(.medium)).lineLimit(2)
+                    if let observation {
+                        Text(observation.at.formatted(date: .omitted, time: .standard))
+                            .font(.caption.monospacedDigit()).flightSecondaryText().fixedSize()
+                    }
+                }
             }
-            Text(verbatim: observation.ip).font(.caption.monospaced().weight(.medium))
-                .foregroundColor(dracula ? FlightAppearancePalette.cyan : .accentColor)
-                .lineLimit(1).minimumScaleFactor(0.8).truncationMode(.middle)
+            address("接入 IP", entryIP, FlightMapStyle.cyan)
+                .help("这条连接的代理对端，地区由本地 IP 库估算。内核仅提供域名时不推测地址。")
+            if let observation {
+                let label = observation.place == nil && geography?.isEmpty == false
+                    ? "出口 IP · \(observation.country ?? "地区未知")" : "出口 IP"
+                address(label, observation.ip, FlightMapStyle.teal)
+                    .help("按策略组和节点匹配的最近出口探测 \(observation.at.formatted())。单条请求的公网地址可能不同。")
+            }
         }
-        .help("最近探测 \(observation.ip)  \(place)  \(time)\n按策略组和节点匹配，单条请求的实际公网地址可能不同。")
+    }
+
+    private func address(_ title: String, _ ip: String?, _ tint: Color) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 7) {
+            Text(title).font(.caption).flightSecondaryText().fixedSize()
+            if let ip {
+                Text(verbatim: ip).font(.caption.monospaced().weight(.medium))
+                    .foregroundColor(tint).lineLimit(2).minimumScaleFactor(0.85)
+            } else {
+                Text("未确认").font(.caption).flightSecondaryText()
+            }
+        }
     }
 }
 
@@ -118,9 +151,11 @@ private struct FlightAppPathView: View {
             if let front = path.id.front {
                 Text(verbatim: "配置前置 · \(front)").font(.caption).flightSecondaryText()
             }
-            if let exit = path.observedExit {
-                FlightExitLabel(observation: exit).textSelection(.enabled)
-            } else {
+            if path.hasProxy {
+                FlightEndpointLabels(entry: path.id.entry, entryIP: path.id.entryIP, observation: path.observedExit)
+                    .textSelection(.enabled)
+            }
+            if path.observedExit == nil {
                 Text(path.isDirect ? "直连 · 无代理出口记录" : "暂无匹配的近期出口观测")
                     .font(.caption).flightSecondaryText()
             }

@@ -225,8 +225,12 @@ struct FlightConnectionSearchQuery: @unchecked Sendable {
         }
         if let route {
             fields.append(route.chain)
+            fields.append(route.entryIP ?? "")
+            fields.append(route.entry?.countryCode ?? route.entry?.id ?? "")
+            fields.append(route.entry?.displayName ?? "")
             if let observed = route.observedExit {
                 fields.append(observed.ip)
+                fields.append(observed.country ?? "")
                 fields.append(observed.colo ?? "")
             }
             fields.append(route.configuredFront ?? "")
@@ -369,6 +373,7 @@ struct FlightRoute: Decodable, Hashable, Identifiable, Sendable {
     let id: String
     let chain: String
     let entry: FlightPlace?
+    let entryIP: String?
     let exit: FlightPlace?
     let target: FlightPlace?
     let uploadBytes: Int64
@@ -380,13 +385,14 @@ struct FlightRoute: Decodable, Hashable, Identifiable, Sendable {
     let observedExit: FlightObservedExit?
     let recent: FlightVolume?
 
-    init(id: String, chain: String = "", entry: FlightPlace? = nil, exit: FlightPlace? = nil,
+    init(id: String, chain: String = "", entry: FlightPlace? = nil, entryIP: String? = nil, exit: FlightPlace? = nil,
          target: FlightPlace? = nil, uploadBytes: Int64 = 0, downloadBytes: Int64 = 0,
          activeConnections: Int = 0, observedAt: Date? = nil, hops: [String] = [],
          configuredFront: String? = nil, observedExit: FlightObservedExit? = nil, recent: FlightVolume? = nil) {
         self.id = id
         self.chain = chain
         self.entry = entry
+        self.entryIP = entryIP
         self.exit = exit
         self.target = target
         self.uploadBytes = uploadBytes
@@ -400,7 +406,7 @@ struct FlightRoute: Decodable, Hashable, Identifiable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, chain, entry, exit, target, uploadBytes, downloadBytes, activeConnections, observedAt, hops, configuredFront, observedExit, recent
+        case id, chain, entry, entryIP, exit, target, uploadBytes, downloadBytes, activeConnections, observedAt, hops, configuredFront, observedExit, recent
     }
 
     init(from decoder: Decoder) throws {
@@ -408,6 +414,7 @@ struct FlightRoute: Decodable, Hashable, Identifiable, Sendable {
         id = try values.decode(String.self, forKey: .id)
         chain = try values.decodeIfPresent(String.self, forKey: .chain) ?? ""
         entry = try values.decodeIfPresent(FlightPlace.self, forKey: .entry)
+        entryIP = try values.decodeIfPresent(String.self, forKey: .entryIP)
         exit = try values.decodeIfPresent(FlightPlace.self, forKey: .exit)
         target = try values.decodeIfPresent(FlightPlace.self, forKey: .target)
         uploadBytes = try values.decodeIfPresent(Int64.self, forKey: .uploadBytes) ?? 0
@@ -423,6 +430,11 @@ struct FlightRoute: Decodable, Hashable, Identifiable, Sendable {
     var bytes: Int64 { FlightMapData.addBytes(uploadBytes, downloadBytes) }
     // Keep the original configured exit intact for filters and history.
     var mapExit: FlightPlace? { observedExit?.place ?? exit }
+    var hasProxy: Bool {
+        if entryIP != nil || observedExit != nil { return true }
+        guard let leaf = hops.last?.uppercased() else { return false }
+        return !["", "DIRECT", "COMPATIBLE", "REJECT", "REJECT-DROP", "REJECTDROP", "PASS", "DNS"].contains(leaf)
+    }
     var hasKnownGeography: Bool { entry?.coordinate != nil || mapExit?.coordinate != nil || target?.coordinate != nil }
 }
 
@@ -575,7 +587,7 @@ struct FlightMapData: Decodable, Hashable, Sendable {
             guard let scoped = byRoute[route.id], !scoped.isEmpty else { return nil }
             let traffic = Self.sum(scoped, keyPath: \.bytes)
             let recent = Self.sum(scoped, keyPath: \.recent)
-            return FlightRoute(id: route.id, chain: route.chain, entry: route.entry, exit: route.exit,
+            return FlightRoute(id: route.id, chain: route.chain, entry: route.entry, entryIP: route.entryIP, exit: route.exit,
                                target: route.target, uploadBytes: traffic.up, downloadBytes: traffic.down,
                                activeConnections: scoped.count,
                                observedAt: route.observedAt, hops: route.hops,

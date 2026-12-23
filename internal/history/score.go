@@ -29,24 +29,26 @@ const (
 // ScoreEvent keeps the same observation time for retries, including the
 // instant of the Google response when the two probes ran together.
 type ScoreEvent struct {
-	At       time.Time  `json:"at"`
-	Kind     string     `json:"kind"`
-	Group    string     `json:"group"`
-	Chain    string     `json:"chain,omitempty"`
-	Node     string     `json:"node"`
-	Source   string     `json:"source,omitempty"`
-	IP       string     `json:"ip,omitempty"`
-	CF       string     `json:"cf,omitempty"`
-	Colo     string     `json:"colo,omitempty"`
-	TraceAt  *time.Time `json:"traceAt,omitempty"`
-	Google   string     `json:"google,omitempty"`
-	Reason   string     `json:"reason,omitempty"`
-	Before   string     `json:"before,omitempty"`
-	Provider string     `json:"provider,omitempty"`
-	Target   string     `json:"target,omitempty"`
-	Bytes    int64      `json:"bytes,omitempty"`
-	Mbps     float64    `json:"mbps,omitempty"`
-	DelayMS  int        `json:"delayMs,omitempty"`
+	EntryIP      string     `json:"entryIP,omitempty"`
+	EntryCountry string     `json:"entryCountry,omitempty"` // offline lookup at display time
+	At           time.Time  `json:"at"`
+	Kind         string     `json:"kind"`
+	Group        string     `json:"group"`
+	Chain        string     `json:"chain,omitempty"`
+	Node         string     `json:"node"`
+	Source       string     `json:"source,omitempty"`
+	IP           string     `json:"ip,omitempty"`
+	CF           string     `json:"cf,omitempty"`
+	Colo         string     `json:"colo,omitempty"`
+	TraceAt      *time.Time `json:"traceAt,omitempty"`
+	Google       string     `json:"google,omitempty"`
+	Reason       string     `json:"reason,omitempty"`
+	Before       string     `json:"before,omitempty"`
+	Provider     string     `json:"provider,omitempty"`
+	Target       string     `json:"target,omitempty"`
+	Bytes        int64      `json:"bytes,omitempty"`
+	Mbps         float64    `json:"mbps,omitempty"`
+	DelayMS      int        `json:"delayMs,omitempty"`
 }
 
 type ScorePulse struct {
@@ -63,6 +65,9 @@ func scoreExit(o ExitObservation, source string) ScoreEvent {
 	e := ScoreEvent{Kind: ScoreExit, Group: o.Group, Chain: o.Chain, Node: o.Node, Source: source, At: o.At, IP: o.IP, CF: o.Country, Colo: o.Colo}
 	if o.IP != "" {
 		e.TraceAt = &o.At
+		if o.Chain == "" {
+			e.EntryIP = model.PublicPeerIP(o.EntryIP)
+		}
 	}
 	if g := o.Google; g != nil {
 		e.At, e.Google, e.Reason = g.At, g.Country, g.Reason
@@ -81,7 +86,7 @@ func legacyScores(o ExitObservation) []ScoreEvent {
 	if o.Google == nil || (!e.At.Before(o.At) && e.At.Sub(o.At) <= 30*time.Second) {
 		return []ScoreEvent{e}
 	}
-	e.CF, e.Colo, e.TraceAt = "", "", nil
+	e.CF, e.Colo, e.TraceAt, e.EntryIP = "", "", nil, ""
 	o.Google = nil
 	return []ScoreEvent{e, scoreExit(o, ScoreSnapshot)}
 }

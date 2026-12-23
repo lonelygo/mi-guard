@@ -28,6 +28,15 @@ struct ExitMapReport: Decodable, Sendable {
         let measurement: Measurement?
         let changedAt: Date?
         var id: String { (chain ?? "") + "\0" + name }
+        var downloadEntries: [ProxyEntry] { measurement?.entries ?? [] }
+        var sameEntry: Bool {
+            downloadEntries.count == 1 && downloadEntries.first?.ip == trace?.entryIP
+        }
+        func matches(_ term: String) -> Bool {
+            let fields = [name, chain, trace?.cf, trace?.colo, trace?.google, trace?.entryIP, trace?.entryCountry]
+            return fields.compactMap { $0 }.contains { $0.localizedCaseInsensitiveContains(term) }
+                || downloadEntries.contains { $0.label.localizedCaseInsensitiveContains(term) }
+        }
         var mismatch: Bool {
             guard let cf = trace?.cf, let google = trace?.google else { return false }
             return cf != google
@@ -49,6 +58,7 @@ struct ExitMapReport: Decodable, Sendable {
         let bytes: Int64
         let mbps: Double?
         let delayMs: Int?
+        var entries: [ProxyEntry]? = nil
         var method: String {
             switch kind {
             case "quick": return "快筛"
@@ -92,6 +102,15 @@ struct ExitMapAddress: Identifiable {
     }
 
     var missing: Bool { id.isEmpty }
+    var entryCount: Int {
+        // Count peer addresses once, irrespective of stream count. Do not
+        // associate pre-change measurements with the newly observed exit.
+        var ips = Set(nodes.compactMap { $0.trace?.entryIP })
+        for node in nodes where !node.beforeChange {
+            ips.formUnion(node.downloadEntries.map(\.ip))
+        }
+        return ips.count
+    }
     var countries: [String] { Array(Set(nodes.compactMap { $0.trace?.cf })).sorted() }
     var location: String? { countries.count == 1 ? countries.first : nil }
     var markerID: String? { city.map { "US/\($0.state)/\($0.name)" } ?? location }
@@ -167,10 +186,7 @@ struct ExitMapIndex {
             if term.isEmpty || ip.localizedCaseInsensitiveContains(term) { return row }
             if let city = row.city, city.title.localizedCaseInsensitiveContains(term)
                 || city.stateName.localizedCaseInsensitiveContains(term) { return row }
-            return nodes.contains { node in
-                [node.name, node.chain, node.trace?.cf, node.trace?.colo, node.trace?.google].compactMap { $0 }
-                    .contains { $0.localizedCaseInsensitiveContains(term) }
-            } ? row : nil
+            return nodes.contains { $0.matches(term) } ? row : nil
         }.sorted { a, b in
             if a.missing != b.missing { return !a.missing }
             let aMeasured = measuredCountries.contains(a.location ?? "")

@@ -66,8 +66,16 @@ func TestLiveMapUsesCoreRelativeDatabaseAndGeographicFallback(t *testing.T) {
 	for _, r := range f.Live {
 		byChain[r.Chain] = r
 	}
-	if r := byChain["uplink"]; r.Entry == nil || r.Entry.ID != "US" || r.Target != nil {
+	if r := byChain["uplink"]; r.Entry == nil || r.Entry.ID != "US" || r.EntryIP != "1.1.1.1" || r.Target != nil {
 		t.Fatalf("proxy peer was not mapped independently of domain: %+v", r)
+	}
+	loaded, err := config.LoadGuard(guardPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lookup := EntryCountries(loaded, []string{"1.1.1.1", "8.8.8.8", "1.1.1.1", "192.168.0.1", "proxy.invalid"})
+	if len(lookup) != 2 || lookup["1.1.1.1"] != "US" || lookup["8.8.8.8"] != "JP" {
+		t.Fatalf("offline peer lookup differs from live map: %v", lookup)
 	}
 	if r := byChain["DIRECT"]; r.Target == nil || r.Target.ID != "JP" || r.Entry != nil {
 		t.Fatalf("direct target not mapped: %+v", r)

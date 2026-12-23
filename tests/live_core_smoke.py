@@ -841,9 +841,11 @@ def check_affinity(guard: Path, source: Path, port: int, secret: str, listener: 
         frame = json.loads(run_guard(guard, "flights", "--connections", "-c", str(config)))
         row = next(r for r in frame["live"] if r["hops"] == [anchor, "Node Manual"])
         assert row["observedExit"]["ip"] == "9.9.9.9"
+        assert "entryIP" not in row, "loopback peers must never appear as public entries"
         assert any(c["routeID"] == row["id"] for c in frame["activity"]["connections"])
         summary = json.loads(run_guard(guard, "flights", "-c", str(config)))
         assert "activity" not in summary and all("observedExit" not in r for r in summary["live"])
+        assert all("entryIP" not in r for r in summary["live"])
     finally:
         tunnel.close()
     return {"selected": "Node Slow", "reference": "Node Manual", "flight": "matched"}

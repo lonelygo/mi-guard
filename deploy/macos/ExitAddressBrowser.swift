@@ -108,13 +108,18 @@ private struct ExitAddressDetail: View {
                         .buttonStyle(.plain).help("复制 IP").accessibilityLabel("复制完整出口 IP")
                 }
                 Spacer(minLength: 0)
+                if !row.missing && row.entryCount > 0 {
+                    Text("\(row.entryCount) 个接入 IP").font(.caption.weight(.medium))
+                        .foregroundColor(DashboardStyle.accent).fixedSize()
+                        .help("这些节点最近测速和出口探测中出现的不同接入 IP，已排除换出口前的测速。")
+                }
             }.frame(height: 21)
             if row.missing {
                 Text("选择所属直出组，再点“补测本组”检查可隔离的节点。").font(.caption).flightSecondaryText()
             } else {
                 HStack(spacing: 9) {
                     Text("CF " + (row.countries.isEmpty ? "未知" : row.countries.joined(separator: " / ")))
-                    if !row.colos.isEmpty { Text("接入点 " + row.colos).help("Cloudflare 接入机房，不能据此定位代理机房") }
+                    if !row.colos.isEmpty { Text("CF 机房 " + row.colos).help("处理探测请求的 Cloudflare 机房，不能据此定位代理机房") }
                     Text("Google " + row.google)
                 }.font(.callout).lineLimit(1).flightSecondaryText()
                 if let city = row.city {
@@ -129,7 +134,7 @@ private struct ExitAddressDetail: View {
             HStack(spacing: 6) {
                 Text("节点 / 出口观测").frame(maxWidth: .infinity, alignment: .leading)
                 Text("下载 Mbps").frame(width: 70, alignment: .trailing)
-                Text("HTTP ms").frame(width: 61, alignment: .trailing)
+                Text("HTTP ms").frame(width: 61, alignment: .trailing).help("内核另测的 HTTP 204 延迟，接入地址可能与下载不同。")
                 if !compact { Text("测速时间").frame(width: 100, alignment: .trailing) }
             }.font(.caption).flightSecondaryText().padding(.trailing, 7)
             ScrollView {
@@ -202,13 +207,26 @@ private struct ExitNodeLine: View {
                     }
                 }.lineLimit(1).font(.callout).contentShape(Rectangle())
             }.buttonStyle(.plain).accessibilityValue(expanded ? "已展开" : "已折叠")
+            if node.chain == nil {
+                VStack(alignment: .leading, spacing: 3) {
+                    ForEach(node.downloadEntries) { entry in
+                        ProxyEntryLine(title: node.sameEntry ? "测速与探测接入" : "测速接入", entry: entry)
+                    }
+                    if !node.sameEntry, let entry = node.trace?.entry {
+                        ProxyEntryLine(title: "探测接入", entry: entry)
+                    }
+                    if expanded && node.downloadEntries.isEmpty {
+                        Text("本次测速没有可核实的接入 IP。").font(.caption).flightSecondaryText()
+                    }
+                }.padding(.leading, 14)
+            }
             if expanded {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(verbatim: node.name)
                     if let groups = node.selected, !groups.isEmpty { Text("已选组 " + groups.joined(separator: "、")) }
                     Text("所属组 " + node.groups.joined(separator: "、"))
                     if let trace = node.trace {
-                        Text("\(trace.sourceLabel) · CF \(trace.cf ?? "未知") · 接入 \(trace.colo ?? "未知") · Google \(trace.country)")
+                        Text("\(trace.sourceLabel) · CF \(trace.cf ?? "未知") · CF 机房 \(trace.colo ?? "未知") · Google \(trace.country)")
                         Text("出口观测 " + DashboardFormat.stamp.string(from: trace.traceAt ?? trace.at))
                     }
                     if let last = node.lastAttempt {
@@ -216,6 +234,7 @@ private struct ExitNodeLine: View {
                     }
                     if let test {
                         Text("\(DashboardFormat.stamp.string(from: test.at)) · \(test.method) · \(test.streams) 流 · \(DashboardFormat.bytes(test.bytes))")
+                        Text("接入地区由本机 IP 库估算。HTTP 204 延迟单独测量。")
                         if node.beforeChange {
                             Text("最近测速早于 \(DashboardFormat.stamp.string(from: node.changedAt ?? test.at)) 观测到的 IP 变更。")
                         }

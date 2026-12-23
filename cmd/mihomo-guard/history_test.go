@@ -120,7 +120,7 @@ func TestHistoryPreservesConciseProbeStatus(t *testing.T) {
 		"204 probe: HTTP 504 https://example.test/private": "failed",
 		"unexpected EOF":                                   "failed",
 	} {
-		if got := dashboardSample(model.Sample{Error: raw}).Error; got != want {
+		if got := dashboardSample(model.Sample{Error: raw}, nil).Error; got != want {
 			t.Errorf("error label %q = %q, want %q", raw, got, want)
 		}
 	}

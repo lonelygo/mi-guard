@@ -46,19 +46,20 @@ type mapExitNode struct {
 }
 
 type exitMeasurement struct {
-	At      time.Time `json:"at"`
-	Kind    string    `json:"kind"`
-	Streams int       `json:"streams"`
-	Bytes   int64     `json:"bytes"`
-	Mbps    float64   `json:"mbps,omitempty"`
-	Delay   *int      `json:"delayMs,omitempty"`
+	Entries []entryLocation `json:"entries,omitempty"`
+	At      time.Time       `json:"at"`
+	Kind    string          `json:"kind"`
+	Streams int             `json:"streams"`
+	Bytes   int64           `json:"bytes"`
+	Mbps    float64         `json:"mbps,omitempty"`
+	Delay   *int            `json:"delayMs,omitempty"`
 }
 
 type atlasKey struct{ node, chain string }
 
 // A configured selector and a front can refer to the same physical member.
 // Only a verified final connection supplies evidence for a chain exit.
-func mapExitRows(groups []guard.ExitGroup, live map[string]model.Proxy, records []history.ScoreEvent, samples []model.Sample, now time.Time) ([]mapExitNode, []history.ExitChange) {
+func mapExitRows(groups []guard.ExitGroup, live map[string]model.Proxy, records []history.ScoreEvent, samples []model.Sample, now time.Time, regions map[string]string) ([]mapExitNode, []history.ExitChange) {
 	rows := map[atlasKey]*mapExitNode{}
 	get := func(id atlasKey) *mapExitNode {
 		if rows[id] == nil {
@@ -143,6 +144,7 @@ func mapExitRows(groups []guard.ExitGroup, live map[string]model.Proxy, records 
 		m := &exitMeasurement{At: s.At, Kind: s.Kind, Streams: s.Profile.Streams, Bytes: s.Profile.TotalBytes}
 		if s.Error == "" && s.Failures == 0 && s.Mbps > 0 {
 			m.Mbps = s.Mbps
+			m.Entries = downloadEntries(s, regions)
 		}
 		if ms, ok := s.ProbeLatency(); ok {
 			m.Delay = &ms
@@ -258,7 +260,11 @@ func writeExitMap(ctx context.Context, out io.Writer, path string, o exitMapOpti
 	if err != nil {
 		return errors.New("无法读取出口观测记录")
 	}
-	nodes, changes := mapExitRows(report.Groups, live, scores.Events, past.Samples, now)
+	if err := store.LoadDownloadEntries(ctx, past.Samples); err != nil {
+		report.Warnings = append(report.Warnings, "无法读取测速接入 IP，仍可查看出口观测。")
+	}
+	regions := locateEntries(cfg, scores.Events, past.Samples)
+	nodes, changes := mapExitRows(report.Groups, live, scores.Events, past.Samples, now, regions)
 	report.Nodes = nodes
 	saved, err := store.ExitChanges(ctx, "")
 	if err != nil {

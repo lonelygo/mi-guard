@@ -118,6 +118,7 @@ func writeScoreboard(ctx context.Context, w io.Writer, path string, o scoreOptio
 	if err != nil {
 		warnings = append(warnings, "未能读取长连接与应用异常记录。")
 	}
+	locateEntries(cfg, in.History.Events, nil)
 	board := scoreboard.Build(in)
 	board.Warnings = warnings
 	if o.csv {

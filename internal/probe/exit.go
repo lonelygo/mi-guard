@@ -13,6 +13,7 @@ import (
 // ExitResult is public source-address telemetry reported by the configured
 // trace endpoint. Country and colo describe that endpoint's view of the IP.
 type ExitResult struct {
+	EntryIP string // set by the caller from the local tunnel, never from Trace text
 	IP      string
 	Country string
 	Colo    string

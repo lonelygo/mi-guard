@@ -162,11 +162,10 @@ struct FlightFocusOverlay: View {
                     .font(.caption).flightSecondaryText().lineLimit(1).help(rules.joined(separator: "、"))
             }
             let geography = route.mapGeography(showTargets: showTargets)
-            if let observation = route.observedExit, live && (close != nil || ceiling > 195) {
-                if observation.place == nil && !geography.isEmpty {
-                    Text(verbatim: geography).font(.caption.weight(.medium)).flightSecondaryText().lineLimit(2)
-                }
-                FlightExitLabel(observation: observation, geography: observation.place == nil ? nil : geography)
+            if live && route.hasProxy && (close != nil || ceiling > 195) {
+                FlightEndpointLabels(entry: route.entry, entryIP: route.entryIP,
+                                     observation: route.observedExit, geography: geography)
+                    .textSelection(.enabled)
             } else if !geography.isEmpty {
                 Text(verbatim: geography).font(.caption.weight(.medium)).flightSecondaryText().lineLimit(2)
             }
@@ -181,14 +180,15 @@ struct FlightFocusOverlay: View {
             }
             Text("\(route.activeConnections) 条\(live ? "活跃连接" : "观测")  ·  累计 \(FlightMapFormat.bytes(route.bytes))")
                 .font(.caption.monospacedDigit()).flightSecondaryText()
-            if close == nil, let hosts = detail?.hosts, !hosts.isEmpty, let interval, ceiling >= 225 {
+            let room = ceiling - (route.hasProxy && route.observedExit != nil ? 22 : 0)
+            if close == nil, let hosts = detail?.hosts, !hosts.isEmpty, let interval, room >= 225 {
                 Divider()
                 HStack {
                     Text("活跃目标")
                     Spacer()
                     Text("合计速率")
                 }.font(.caption2.weight(.medium)).flightSecondaryText()
-                ForEach(hosts.prefix(ceiling < 278 ? 1 : ceiling < 322 ? 2 : 3)) { host in
+                ForEach(hosts.prefix(room < 278 ? 1 : room < 322 ? 2 : 3)) { host in
                     HStack(alignment: .top, spacing: 8) {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(verbatim: host.id).font(.callout).lineLimit(1).truncationMode(.middle)

@@ -3,7 +3,6 @@ package guard
 import (
 	"context"
 	"errors"
-	"net"
 	"slices"
 	"time"
 
@@ -75,8 +74,7 @@ func (r *Runner) affinityTrace(ctx context.Context, group, original, node string
 	timed, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 	row, err := r.readDirectExit(timed, target, node, node == original, func(proxy string, hops ...string) (history.ExitObservation, error) {
-		check := func(ctx context.Context, c net.Conn) error { return r.Core.VerifyExactRoute(ctx, c, hops...) }
-		result, e := r.observeTrace(timed, proxy, check)
+		result, e := r.observeTrace(timed, proxy, true, hops...)
 		if e != nil {
 			return history.ExitObservation{}, e
 		}

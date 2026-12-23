@@ -673,6 +673,22 @@ struct SeriesPopUp: NSViewRepresentable {
     }
 }
 
+struct ProxyEntryLine: View {
+    let title: String
+    let entry: ProxyEntry
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 7) {
+            Text(title).flightSecondaryText().fixedSize().frame(minWidth: 74, alignment: .leading)
+            Text(verbatim: entry.country ?? "未知").fontWeight(.medium).fixedSize().frame(minWidth: 24, alignment: .leading)
+            Text(verbatim: entry.ip).font(.caption.monospaced()).foregroundColor(DashboardStyle.accent)
+                .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+            if entry.streams > 1 { Text("×\(entry.streams) 流").flightSecondaryText().fixedSize() }
+        }.font(.caption)
+            .help("代理对端 \(entry.ip) · 地区由本机 IP 库估算，HTTP 204 延迟单独测量。")
+    }
+}
+
 private struct SampleRows: View {
     let rows: [LedgerSample]
 
@@ -701,13 +717,16 @@ private struct SampleRows: View {
                         Text(verbatim: DashboardFormat.bytes(row.bytes)).frame(width: 96, alignment: .trailing)
                         Text(verbatim: "\(row.failures) / \(row.attempts)").frame(width: 66, alignment: .trailing)
                     }.font(.callout.monospacedDigit())
+                    ForEach(row.entries ?? []) { entry in
+                        ProxyEntryLine(title: "测速接入", entry: entry)
+                    }
                     if !row.successful {
                         Text(verbatim: reason).font(.callout).flightSecondaryText().fixedSize(horizontal: false, vertical: true)
                     }
                 }
                 .textSelection(.enabled).help("\(DashboardFormat.precise.string(from: row.time)) · \(row.bytes) B")
                 .accessibilityElement(children: .ignore)
-                .accessibilityLabel("\(DashboardFormat.precise.string(from: row.time))，\(row.successful ? speed + " Mbps" : "失败，" + reason)，探测延迟 \(latency)，实际 \(row.bytes) 字节，\(row.attempts) 次尝试，\(row.failures) 次失败")
+                .accessibilityLabel("\(DashboardFormat.precise.string(from: row.time))，\(row.successful ? speed + " Mbps" : "失败，" + reason)，探测延迟 \(latency)，实际 \(row.bytes) 字节，\(row.attempts) 次尝试，\(row.failures) 次失败" + (row.entries ?? []).map { "，测速接入 " + $0.label }.joined())
             }
         }
     }
@@ -1047,9 +1066,12 @@ private struct ExitObservationDetail: View {
                 }.buttonStyle(.borderless).help("复制公网 IP")
             }
             Text(verbatim: ExitObservationPresentation.nodeLabel(chain: chain) + "  " + observation.node)
+            if let entry = observation.entry {
+                ProxyEntryLine(title: "探测接入", entry: entry)
+            }
             HStack(spacing: 12) {
                 if let country = observation.country, !country.isEmpty { Text(verbatim: "Trace 地区 " + country) }
-                if let colo = observation.colo, !colo.isEmpty { Text(verbatim: "接入机房 " + colo) }
+                if let colo = observation.colo, !colo.isEmpty { Text(verbatim: "Trace 机房 " + colo) }
                 if let warp = observation.warp, !warp.isEmpty { Text(verbatim: "WARP " + warp) }
             }
             Text(verbatim: "Trace 观测于 " + DashboardFormat.precise.string(from: observation.at))

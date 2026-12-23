@@ -37,20 +37,21 @@ type DashboardSnapshot struct {
 }
 
 type LedgerSample struct {
-	Time           time.Time `json:"time"`
-	Node           string    `json:"node"`
-	Provider       string    `json:"provider"`
-	Scope          string    `json:"scope"`
-	Kind           string    `json:"kind"`
-	Mbps           float64   `json:"mbps"`
-	LatencyMS      int       `json:"latencyMS"`
-	Bytes          int64     `json:"bytes"`
-	Attempts       int       `json:"attempts"`
-	Failures       int       `json:"failures"`
-	Error          string    `json:"error"`
-	Streams        int       `json:"streams"`
-	RequestedBytes int64     `json:"requestedBytes"`
-	Target         string    `json:"target"`
+	Entries        []entryLocation `json:"entries,omitempty"`
+	Time           time.Time       `json:"time"`
+	Node           string          `json:"node"`
+	Provider       string          `json:"provider"`
+	Scope          string          `json:"scope"`
+	Kind           string          `json:"kind"`
+	Mbps           float64         `json:"mbps"`
+	LatencyMS      int             `json:"latencyMS"`
+	Bytes          int64           `json:"bytes"`
+	Attempts       int             `json:"attempts"`
+	Failures       int             `json:"failures"`
+	Error          string          `json:"error"`
+	Streams        int             `json:"streams"`
+	RequestedBytes int64           `json:"requestedBytes"`
+	Target         string          `json:"target"`
 }
 
 type LedgerGroup struct {
@@ -72,8 +73,8 @@ type LedgerGroup struct {
 	GuardSelected           bool                             `json:"guardSelected"`
 	LongestNode             string                           `json:"longestNode"`
 	LongestSeconds          float64                          `json:"longestSeconds"`
-	Egress                  *history.ExitObservation         `json:"egress,omitempty"`
-	LongestEgress           *history.ExitObservation         `json:"longestEgress,omitempty"`
+	Egress                  *dashboardReading                `json:"egress,omitempty"`
+	LongestEgress           *dashboardReading                `json:"longestEgress,omitempty"`
 	ExpectedCountry         string                           `json:"expectedCountry,omitempty"`
 	MemberGoogle            *history.GoogleRegionObservation `json:"memberGoogle,omitempty"`
 	FinalGoogle             *history.GoogleRegionObservation `json:"finalGoogle,omitempty"`
@@ -98,6 +99,7 @@ func writeDashboardHistoryForDecision(out io.Writer, path, decisionID string) er
 	}
 	exitContext, cancelExits := context.WithTimeout(context.Background(), 2*time.Second)
 	exits, exitErr := store.LatestExits(exitContext)
+	entryErr := store.LoadTraceEntries(exitContext, exits)
 	cancelExits()
 	result := DashboardSnapshot{
 		BudgetBytes: cfg.Speed.MonthlyBytes, AllowOverBudget: cfg.Speed.AllowOverBudget,
@@ -109,6 +111,8 @@ func writeDashboardHistoryForDecision(out io.Writer, path, decisionID string) er
 	}
 	if exitErr != nil {
 		result.EgressWarning = "无法读取出口观测记录，测速与线路选用历史仍可正常查看。"
+	} else if entryErr != nil {
+		result.EgressWarning = "无法读取出口探测的接入 IP。"
 	}
 	controls, controlErr := store.Controls()
 	if controlErr != nil {
@@ -134,8 +138,18 @@ func writeDashboardHistoryForDecision(out io.Writer, path, decisionID string) er
 	if !past.LastSweep.IsZero() {
 		result.LastSweep = &past.LastSweep
 	}
+	entryCtx, cancelEntries := context.WithTimeout(context.Background(), 2*time.Second)
+	if err := store.LoadDownloadEntries(entryCtx, past.Samples); err != nil {
+		result.EgressWarning += "无法读取测速接入 IP。"
+	}
+	cancelEntries()
+	var readings []*dashboardReading
+	for _, group := range result.Groups {
+		readings = append(readings, group.Egress, group.LongestEgress)
+	}
+	regions := locateEntries(cfg, nil, past.Samples, readings...)
 	for _, sample := range past.Samples {
-		result.Samples = append(result.Samples, dashboardSample(sample))
+		result.Samples = append(result.Samples, dashboardSample(sample, regions))
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
@@ -159,9 +173,10 @@ func writeDashboardHistoryForDecision(out io.Writer, path, decisionID string) er
 	return json.NewEncoder(out).Encode(result)
 }
 
-func dashboardSample(s model.Sample) LedgerSample {
+func dashboardSample(s model.Sample, regions map[string]string) LedgerSample {
 	row := LedgerSample{
-		Time: s.At, Node: dashboardLabel(s.Node), Provider: dashboardLabel(s.Provider),
+		Entries: downloadEntries(s, regions),
+		Time:    s.At, Node: dashboardLabel(s.Node), Provider: dashboardLabel(s.Provider),
 		Scope: dashboardLabel(s.Scope), Kind: dashboardLabel(s.Kind),
 		Mbps: s.Mbps, LatencyMS: s.LatencyMS, Bytes: s.Bytes, Attempts: s.Attempts, Failures: s.Failures,
 		Streams: s.Profile.Streams, RequestedBytes: s.Profile.TotalBytes, Target: s.Profile.Target,
@@ -275,11 +290,20 @@ func dashboardGroup(name, chain, role string, tenure history.SelectionTenure, ex
 	return row
 }
 
-func dashboardExit(observation history.ExitObservation) *history.ExitObservation {
+type dashboardReading struct {
+	history.ExitObservation
+	Entry *entryLocation `json:"entry,omitempty"`
+}
+
+func dashboardExit(observation history.ExitObservation) *dashboardReading {
 	observation.Group = dashboardLabel(observation.Group)
 	observation.Chain = dashboardLabel(observation.Chain)
 	observation.Node = dashboardLabel(observation.Node)
-	return &observation
+	reading := &dashboardReading{ExitObservation: observation}
+	if ip := model.PublicPeerIP(observation.EntryIP); observation.Chain == "" && ip != "" {
+		reading.Entry = &entryLocation{IP: ip, Streams: 1}
+	}
+	return reading
 }
 
 // Names are operator- or provider-supplied. Keep a joinable identifier even

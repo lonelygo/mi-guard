@@ -9,6 +9,32 @@ import (
 	"time"
 )
 
+func TestLatestTracePeerDoesNotFollowPreviousSameIPGoogleCheck(t *testing.T) {
+	ctx := t.Context()
+	store := testStore(t, 3)
+	at := store.now()
+	first := ExitObservation{At: at, Group: "main", Node: "A", IP: "1.1.1.1", EntryIP: "9.9.9.9",
+		Google: &GoogleRegionObservation{At: at.Add(time.Second), Status: GoogleRegionObserved, Country: "US"}}
+	for i, peer := range []string{first.EntryIP, "8.8.8.8", ""} {
+		o := first
+		if i > 0 {
+			o.Google = nil
+			o.At = at.Add(time.Duration(i) * time.Minute)
+			o.EntryIP = peer
+		}
+		if err := store.RecordExit(ctx, o); err != nil {
+			t.Fatal(err)
+		}
+		rows, err := store.LatestExits(ctx)
+		if err != nil || len(rows) != 1 {
+			t.Fatal(rows, err)
+		}
+		if err := store.LoadTraceEntries(ctx, rows); err != nil || rows[0].EntryIP != peer || rows[0].Google == nil {
+			t.Fatalf("round %d failed exact lookup: %+v %v", i, rows, err)
+		}
+	}
+}
+
 func TestGoogleRegionObservationAttachesToExactExit(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

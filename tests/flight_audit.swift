@@ -174,7 +174,7 @@ private enum FlightAuditTests {
         let fixture = #"""
         {"generatedAt":"2026-12-01T01:02:03Z","online":true,
          "live":[
-           {"id":"r1","chain":"AI → Stable → A","hops":["AI","Stable","A"],"observedExit":{"ip":"192.0.2.10","at":"2026-12-01T01:02:00Z"}},
+           {"id":"r1","chain":"AI → Stable → A","hops":["AI","Stable","A"],"entryIP":"198.51.100.41","entry":{"id":"HK","name":"HK"},"observedExit":{"ip":"192.0.2.10","at":"2026-12-01T01:02:00Z"}},
            {"id":"r2","chain":"Google → Stable → B","hops":["Google","Stable","B"],"observedExit":{"ip":"192.0.2.10","at":"2026-12-01T01:01:00Z"}},
            {"id":"r3","chain":"Media → C","hops":["Media","C"],"observedExit":{"ip":"2001:db8::1","at":"2026-12-01T01:01:00Z"}},
            {"id":"r4","chain":"Other → D","hops":["Other","D"]},
@@ -208,6 +208,19 @@ private enum FlightAuditTests {
         precondition(rows[1].summary == "直连与代理并用" && rows[1].crossesRoutes)
         let shared = apps("192.0.2.10")[0]
         precondition(shared.summary == "多节点 · 同一观测 IP" && shared.nodes == ["A", "B"])
+        let byEntry = apps("198.51.100.41")
+        precondition(byEntry[0].count == 2 && byEntry[0].paths.first?.id.entryIP == "198.51.100.41")
+        precondition(apps("^HK$", regex: true)[0].entryIPs == ["198.51.100.41"])
+        let twins = fixture.replacingOccurrences(of: "Google → Stable → B", with: "AI → Stable → A")
+            .replacingOccurrences(of: #"["Google","Stable","B"]"#,
+                                  with: #"["AI","Stable","A"],"entryIP":"198.51.100.42","entry":{"id":"HK","name":"HK"}"#)
+        let twinFrame = try FlightMapData.decodeLine(Data(twins.utf8))
+        let twinRoutes = Dictionary(uniqueKeysWithValues: twinFrame.live.map { ($0.id, $0) })
+        let pair = FlightAppRoutes.group(twinFrame.activity!.connections.filter { ["r1","r2"].contains($0.routeID) },
+                                         routes: twinRoutes).first { $0.id == "Editor" }!
+        precondition(pair.crossesRoutes && pair.paths.count == 2 && pair.addresses.count == 1)
+        precondition(pair.summary == "2 个接入 IP · 同一观测出口")
+        precondition(pair.paths.map(\.id.entryIP) == ["198.51.100.41", "198.51.100.42"])
         precondition(shared.count == 3 && shared.paths[0].requests.count == 1)
         let request = shared.paths[0].requests[0]
         precondition(request.id.rule == "RuleSet · ai" && request.count == 2 && request.id.route == "r1")
