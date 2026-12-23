@@ -1,7 +1,7 @@
 cask "mi-guard-app" do
   # BEGIN HOMEBREW_STABLE_METADATA
-  version "1.2.0"
-  sha256 "cf648b17fbbcd5cd37497136f504dfd3c823dc1dd2a1b3c62d2a0a6fab812b89"
+  version "1.2.1"
+  sha256 "78c5586c40042884ca9df7e591d3317bb9af23af9dba785fdbc7e6de9bdcec1e"
   # END HOMEBREW_STABLE_METADATA
 
   url "https://github.com/lonelygo/mi-guard/releases/download/v#{version}/mi-guard-app-#{version}-darwin-arm64.zip"
