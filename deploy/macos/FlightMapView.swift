@@ -40,7 +40,7 @@ struct FlightMapEmptyState: Equatable {
         }
         if !showTargets, origin == nil,
            routes.contains(where: { $0.target?.coordinate != nil }),
-           routes.allSatisfy({ $0.entry?.coordinate == nil && $0.exit?.coordinate == nil }) {
+           routes.allSatisfy({ $0.entry?.coordinate == nil && $0.mapExit?.coordinate == nil }) {
             return FlightMapEmptyState(symbol: "eye.slash", title: "显示目标并选择起点",
                                        detail: "当前只有目标地区可定位。打开“显示目标”并选择示意起点后即可绘制路线。")
         }
@@ -87,6 +87,7 @@ struct FlightMapView: View {
     @SwiftUI.State private var evidenceRefreshRevision = 0
     @FocusState private var rankingFocused: Bool
     @SwiftUI.State private var viewport = FlightViewport()
+    @StateObject private var sceneCache = FlightSceneCache()
     @AppStorage("flightMap.originID") private var originID = ""
 
     init(data: FlightMapData, sampleFresh: Bool = true, evidenceSource: FlightEvidenceSource? = nil, initialHorizon: FlightHorizon = .live,
@@ -225,10 +226,13 @@ struct FlightMapView: View {
                                   detail: "新连接命中兜底规则后会自动出现在这里。")
             : FlightMapEmptyState.resolve(routes: routes, origin: origin, showTargets: showTargets,
                                                 live: live, online: data.online, geoNotice: data.geoNotice)
+        let input = FlightMapScene.Input(routes: routes, origin: origin, showTargets: showTargets,
+                                         live: live, interval: interval, size: size, top: stripHeight * 0.68, bottom: 56)
+        let scene = sceneCache.scene(input)
         return ZStack(alignment: .topTrailing) {
-            FlightMapCanvas(routes: routes, origin: origin, showTargets: showTargets, animated: live,
+            FlightMapCanvas(scene: scene, animated: live,
                             interval: interval, selectedRouteID: selectedRouteID, focusedRouteID: effectiveID,
-                            topReserved: stripHeight * 0.68, bottomReserved: 56, emptyState: empty,
+                            topReserved: input.top, bottomReserved: input.bottom, emptyState: empty,
                             viewport: $viewport, matchOnly: auditing, heat: heat,
                             hover: { id, point in
                                 guard !showConnections, !rankingExpanded, pinnedID == nil else { return }
@@ -292,7 +296,8 @@ struct FlightMapView: View {
 
             if let subject {
                 FlightFocusOverlay(route: subject, detail: activity?.details[subject.id], interval: interval,
-                                   live: live, point: rankingExpanded ? nil : hoverPoint,
+                                   live: live, showTargets: showTargets, point: rankingExpanded ? nil : hoverPoint,
+                                   stopXs: scene.visibleStopXs(for: subject.id, viewport: viewport),
                                    available: size, top: railTop, trailing: rankingExpanded ? rankWidth + 22 : 0,
                                    close: pinnedID == nil ? nil : { resetFocus() },
                                    evidenceSource: evidenceSource, horizon: horizon,
@@ -300,7 +305,7 @@ struct FlightMapView: View {
                                    evidenceRefreshRevision: evidenceRefreshRevision,
                                    requestAction: { group in presentAction(group: group, routeID: subject.id) })
             } else if let selected, !rankingExpanded, !showConnections {
-                FlightRouteCaption(route: selected, live: live, interval: interval)
+                FlightRouteCaption(route: selected, showTargets: showTargets, live: live, interval: interval)
                     .padding(.horizontal, 18).padding(.bottom, 12)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
                     .allowsHitTesting(false)
@@ -313,8 +318,8 @@ struct FlightMapView: View {
 
     private func legend(_ targets: Bool) -> some View {
         HStack(spacing: 11) {
-            legendItem(FlightMapStyle.cyan, "起点 → 接入")
-            legendItem(FlightMapStyle.teal, "接入 → 配置地区")
+            legendItem(FlightMapStyle.cyan, "→ 接入")
+            legendItem(FlightMapStyle.teal, "→ 出口")
             if targets { legendItem(FlightMapStyle.violet, "→ 目标") }
         }
         .font(.caption2.weight(.medium)).padding(.horizontal, 9).padding(.vertical, 6)
@@ -345,7 +350,7 @@ struct FlightMapView: View {
                     ScrollView {
                         LazyVStack(spacing: 3) {
                             ForEach(routes) { route in
-                                FlightRouteRow(route: route, selected: route.id == (listHover ?? selectedRouteID),
+                                FlightRouteRow(route: route, showTargets: showTargets, selected: route.id == (listHover ?? selectedRouteID),
                                                interval: horizon == .live ? data.activity.map { sampleFresh ? $0.intervalSeconds : 0 } : nil) {
                                     listHover = nil
                                     pin(route.id)
@@ -451,6 +456,7 @@ private struct FlightOriginPicker: View {
 
 private struct FlightRouteRow: View {
     let route: FlightRoute
+    let showTargets: Bool
     let selected: Bool
     let interval: Double?
     let action: () -> Void
@@ -465,8 +471,9 @@ private struct FlightRouteRow: View {
                     Text(interval.map { FlightMapFormat.rate(route.recent?.total ?? 0, seconds: $0) } ?? FlightMapFormat.bytes(route.bytes))
                         .font(.caption.monospacedDigit()).foregroundColor(.secondary)
                 }
-                if !route.mapGeography.isEmpty {
-                    Text(route.mapGeography.joined(separator: " · ")).font(.caption).foregroundColor(.secondary).lineLimit(2)
+                let geography = route.mapGeography(showTargets: showTargets)
+                if !geography.isEmpty {
+                    Text(verbatim: geography).font(.caption).foregroundColor(.secondary).lineLimit(2)
                 }
                 HStack {
                     if route.activeConnections > 0 {
@@ -493,18 +500,22 @@ private struct FlightRouteRow: View {
 extension FlightRoute {
     var mapTitle: String {
         if !chain.isEmpty { return chain }
-        return target?.displayName ?? exit?.displayName ?? entry?.displayName ?? "未知线路"
+        return target?.displayName ?? mapExit?.displayName ?? entry?.displayName ?? "未知线路"
     }
 
-    var mapGeography: [String] {
-        [entry.map { "代理接入 \($0.displayName)" },
-         exit.map { "配置的线路地区 \($0.displayName)" },
-         target.map { "目标 \($0.displayName)" }].compactMap { $0 }
+    func mapGeography(showTargets: Bool) -> String {
+        let path = FlightRoleModel.path(route: self, origin: nil, includeTarget: showTargets)
+        return path.points.map { point in
+            let name = point.role == .exit ? (observedExit?.place == nil ? "配置出口" : "观测出口") : point.role.title
+            let code = point.place.countryCode ?? (point.place.id.count == 2 ? point.place.id : point.place.displayName)
+            return "\(name) \(code)"
+        }.joined(separator: " → ")
     }
 }
 
 private struct FlightRouteCaption: View {
     let route: FlightRoute
+    let showTargets: Bool
     let live: Bool
     let interval: Double?
 
@@ -512,8 +523,9 @@ private struct FlightRouteCaption: View {
         HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 4) {
                 Text(route.mapTitle).font(.callout.weight(.semibold)).lineLimit(2).help(route.mapTitle)
-                if !route.mapGeography.isEmpty {
-                    Text(route.mapGeography.joined(separator: "  ·  "))
+                let geography = route.mapGeography(showTargets: showTargets)
+                if !geography.isEmpty {
+                    Text(verbatim: geography)
                         .font(.caption).foregroundColor(.secondary).lineLimit(1)
                 }
             }

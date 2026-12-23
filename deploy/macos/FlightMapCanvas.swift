@@ -1,6 +1,6 @@
 import SwiftUI
 
-private final class FlightSceneCache: ObservableObject {
+final class FlightSceneCache: ObservableObject {
     private var input: FlightMapScene.Input?
     private var last: FlightMapScene?
 
@@ -14,9 +14,7 @@ private final class FlightSceneCache: ObservableObject {
 }
 
 struct FlightMapCanvas: View {
-    let routes: [FlightRoute]
-    let origin: FlightPlace?
-    let showTargets: Bool
+    let scene: FlightMapScene
     let animated: Bool
     let interval: Double?
     let selectedRouteID: String?
@@ -30,7 +28,6 @@ struct FlightMapCanvas: View {
     let hover: (String?, CGPoint?) -> Void
     let select: (String) -> Void
 
-    @StateObject private var cache = FlightSceneCache()
     @Environment(\.colorScheme) private var scheme
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.flightUsesDracula) private var usesDracula
@@ -38,56 +35,52 @@ struct FlightMapCanvas: View {
     @Environment(\.controlActiveState) private var windowActivity
 
     var body: some View {
-        GeometryReader { geometry in
-            let scene = cache.scene(.init(routes: routes, origin: origin, showTargets: showTargets, live: animated,
-                                          interval: interval, size: geometry.size, top: topReserved, bottom: bottomReserved))
-            let currentViewport = viewport.wrappedValue
-            ZStack {
-                Canvas { context, size in
-                    drawMap(scene, viewport: currentViewport, context: &context, size: size)
-                }
-                if scene.hasMovingTraffic && !reduceMotion && windowActivity != .inactive {
-                    TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { _ in
-                        let now = ProcessInfo.processInfo.systemUptime
-                        Canvas { context, _ in
-                            context.clip(to: Path(scene.rect))
-                            context.concatenate(currentViewport.transform(in: scene.rect))
-                            for route in scene.drawings where route.weight > 0 && (focusedRouteID == nil || route.id == focusedRouteID) {
-                                for (i, leg) in route.legs.enumerated() {
-                                    let tint = color(leg.kind)
-                                    let offset = Double(i) * 0.19
-                                    for curve in leg.curves {
-                                        if route.upload.speed > 0 {
-                                            let t = (route.upload.position(at: now) + offset).truncatingRemainder(dividingBy: 1)
-                                            pulse(t, curve, route.width, tint, scale: currentViewport.scale, context: &context)
-                                        }
-                                        if route.download.speed > 0 {
-                                            let t = (route.download.position(at: now) + offset).truncatingRemainder(dividingBy: 1)
-                                            pulse(1 - t, curve, route.width, tint, scale: currentViewport.scale, context: &context)
-                                        }
+        let currentViewport = viewport.wrappedValue
+        ZStack {
+            Canvas { context, size in
+                drawMap(scene, viewport: currentViewport, context: &context, size: size)
+            }
+            if scene.hasMovingTraffic && !reduceMotion && windowActivity != .inactive {
+                TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { _ in
+                    let now = ProcessInfo.processInfo.systemUptime
+                    Canvas { context, _ in
+                        context.clip(to: Path(scene.rect))
+                        context.concatenate(currentViewport.transform(in: scene.rect))
+                        for route in scene.drawings where route.weight > 0 && (focusedRouteID == nil || route.id == focusedRouteID) {
+                            for (i, leg) in route.legs.enumerated() {
+                                let tint = color(leg.kind)
+                                let offset = Double(i) * 0.19
+                                for curve in leg.curves {
+                                    if route.upload.speed > 0 {
+                                        let t = (route.upload.position(at: now) + offset).truncatingRemainder(dividingBy: 1)
+                                        pulse(t, curve, route.width, tint, scale: currentViewport.scale, context: &context)
+                                    }
+                                    if route.download.speed > 0 {
+                                        let t = (route.download.position(at: now) + offset).truncatingRemainder(dividingBy: 1)
+                                        pulse(1 - t, curve, route.width, tint, scale: currentViewport.scale, context: &context)
                                     }
                                 }
                             }
                         }
                     }
-                    .allowsHitTesting(false)
                 }
-                FlightMapInteraction(scene: scene, preferred: focusedRouteID ?? selectedRouteID,
-                                     viewport: viewport, hover: hover, select: select)
-                FlightRoleOverlay(scene: scene, viewport: currentViewport, selectedRouteID: selectedRouteID,
-                                  focusedRouteID: focusedRouteID)
-                if let emptyState {
-                    VStack(spacing: 7) {
-                        Image(systemName: emptyState.symbol).font(.title2).foregroundColor(FlightMapStyle.cyan)
-                        Text(emptyState.title).font(.headline)
-                        Text(emptyState.detail).font(.callout).flightSecondaryText()
-                            .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
-                    }
-                    .padding(15).frame(maxWidth: 480)
-                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
-                    .padding(.horizontal, 22).padding(.top, topReserved).padding(.bottom, bottomReserved)
-                    .allowsHitTesting(false).accessibilityElement(children: .combine)
+                .allowsHitTesting(false)
+            }
+            FlightMapInteraction(scene: scene, preferred: focusedRouteID ?? selectedRouteID,
+                                 viewport: viewport, hover: hover, select: select)
+            FlightRoleOverlay(scene: scene, viewport: currentViewport, selectedRouteID: selectedRouteID,
+                              focusedRouteID: focusedRouteID)
+            if let emptyState {
+                VStack(spacing: 7) {
+                    Image(systemName: emptyState.symbol).font(.title2).foregroundColor(FlightMapStyle.cyan)
+                    Text(emptyState.title).font(.headline)
+                    Text(emptyState.detail).font(.callout).flightSecondaryText()
+                        .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
                 }
+                .padding(15).frame(maxWidth: 480)
+                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
+                .padding(.horizontal, 22).padding(.top, topReserved).padding(.bottom, bottomReserved)
+                .allowsHitTesting(false).accessibilityElement(children: .combine)
             }
         }
         .accessibilityElement(children: .contain).accessibilityLabel("网络线路地图")
@@ -142,10 +135,16 @@ struct FlightMapCanvas: View {
                  markLiveIdle: animated && (interval ?? 0) > 0, context: &world)
         }
 
-        let highlighted = Set((top?.markers ?? []) + [scene.originID].compactMap { $0 })
+        // Shared anchors can be an exit on one route and a target on another.
+        // Use the focused route's role, preferring its exit when roles coincide.
+        let stops = top?.markers ?? []
+        var highlighted: [String: FlightLegKind] = [:]
+        for stop in stops where highlighted[stop.place.id] != .entryToExit {
+            highlighted[stop.place.id] = stop.role.legKind
+        }
         for (id, marker) in scene.markers {
-            let origin = id == scene.originID, strong = highlighted.contains(id)
-            let tint = origin ? color(.originToEntry) : color(marker.kind)
+            let origin = id == scene.originID, strong = origin || highlighted[id] != nil
+            let tint = color(origin ? .originToEntry : highlighted[id] ?? marker.kind)
             let point = viewport.screenPoint(from: marker.point, in: rect)
             guard rect.contains(point) else { continue }
             let dot = CGRect(x: point.x - 2.8, y: point.y - 2.8, width: 5.6, height: 5.6)
@@ -154,19 +153,24 @@ struct FlightMapCanvas: View {
             context.fill(Path(ellipseIn: dot), with: .color(tint.opacity(alpha)))
             if origin { context.stroke(Path(ellipseIn: dot.insetBy(dx: -5, dy: -5)), with: .color(tint.opacity(0.75)), lineWidth: 0.9) }
         }
-        // Label the selected path's endpoints. Short country codes remain legible at cluster scale.
+        // The exit can be an intermediate stop, even when there is no known entry.
         var labels: [CGRect] = []
         var labeled = Set<String>()
-        for id in [scene.originID, top?.markers.last].compactMap({ $0 }) where labeled.insert(id).inserted {
+        let labelIDs = [scene.originID].compactMap { $0 } + stops.map(\.place.id)
+        for id in labelIDs where labeled.insert(id).inserted {
             guard let m = scene.markers[id], let code = m.place.countryCode ?? (id.count == 2 ? id : nil) else { continue }
             let point = viewport.screenPoint(from: m.point, in: rect)
             guard rect.contains(point) else { continue }
             let text = context.resolve(Text(verbatim: code).font(.system(size: 10, weight: .semibold, design: .monospaced))
                 .foregroundColor(usesDracula ? FlightAppearancePalette.foreground
                     : dark ? .white : Color(red: 0.08, green: 0.18, blue: 0.22)))
-            let area = CGRect(x: min(max(rect.minX + 1, point.x + 8), rect.maxX - 28),
-                              y: min(max(rect.minY + 1, point.y - 20), rect.maxY - 17), width: 27, height: 16)
-            guard !labels.contains(where: { $0.intersects(area) }) else { continue }
+            let candidates = [CGPoint(x: 8, y: -20), CGPoint(x: -35, y: -20),
+                              CGPoint(x: 8, y: 4), CGPoint(x: -35, y: 4)]
+            guard let area = candidates.lazy.map({ offset in
+                CGRect(x: point.x + offset.x, y: point.y + offset.y, width: 27, height: 16)
+            }).first(where: { area in
+                rect.contains(area) && !labels.contains(where: { $0.intersects(area.insetBy(dx: -2, dy: -2)) })
+            }) else { continue }
             labels.append(area)
             context.fill(Path(roundedRect: area, cornerRadius: 4), with: .color(
                 usesDracula ? FlightAppearancePalette.background.opacity(0.90) : (dark ? Color.black : .white).opacity(0.66)

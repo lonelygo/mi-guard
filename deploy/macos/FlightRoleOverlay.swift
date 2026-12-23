@@ -62,12 +62,13 @@ struct FlightRoleOverlay: View {
         let collapsedPoint = calloutPoint(anchor: anchor, size: CGSize(width: 74, height: 24),
                                           verticalOffset: verticalOffset)
         let highlighted = featuredRouteID == nil || cluster.routeIDs.contains(featuredRouteID ?? "")
+        let tint = roleColor(roles.contains(.exit) ? .entryToExit : roles.last?.legKind ?? marker.kind)
         Group {
             if visible, expanded {
                 let panelSize = CGSize(width: 134, height: CGFloat(35 + 20 * roles.count))
                 let panelPoint = calloutPoint(anchor: anchor, size: panelSize, verticalOffset: 0)
                 RolePanelLeader(anchor: anchor, panel: panelPoint, panelSize: panelSize,
-                                tint: roleColor(marker.kind))
+                                tint: tint)
                     .allowsHitTesting(false)
                 Button {
                     expandedPlaceID = nil
@@ -81,7 +82,7 @@ struct FlightRoleOverlay: View {
                         .font(.caption2.weight(.semibold))
                         ForEach(Array(roles.enumerated()), id: \.element) { index, role in
                             HStack(spacing: 6) {
-                                Text("\(index + 1)").monospacedDigit().foregroundColor(roleColor(marker.kind))
+                                Text("\(index + 1)").monospacedDigit().foregroundColor(roleColor(role.legKind))
                                 Text(role.title).lineLimit(1)
                             }
                             .font(.caption2.weight(.medium))
@@ -91,7 +92,7 @@ struct FlightRoleOverlay: View {
                     .frame(width: panelSize.width, height: panelSize.height, alignment: .topLeading)
                     .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 9))
                     .overlay(RoundedRectangle(cornerRadius: 9)
-                        .strokeBorder(roleColor(marker.kind).opacity(0.7), lineWidth: 1))
+                        .strokeBorder(tint.opacity(0.7), lineWidth: 1))
                 }
                 .buttonStyle(.plain)
                 .position(panelPoint)
@@ -105,7 +106,7 @@ struct FlightRoleOverlay: View {
                         .font(.caption2.weight(.semibold)).monospacedDigit()
                         .padding(.horizontal, 7).padding(.vertical, 4)
                         .background(.regularMaterial, in: Capsule())
-                        .overlay(Capsule().strokeBorder(roleColor(marker.kind).opacity(0.7), lineWidth: 1))
+                        .overlay(Capsule().strokeBorder(tint.opacity(0.7), lineWidth: 1))
                 }
                 .buttonStyle(.plain)
                 .position(collapsedPoint)

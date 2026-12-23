@@ -13,25 +13,29 @@ struct FlightLeg: Sendable {
     let kind: FlightLegKind
 }
 
+extension FlightMapRole {
+    var legKind: FlightLegKind {
+        switch self {
+        case .origin, .entry: return .originToEntry
+        case .exit: return .entryToExit
+        case .target: return .exitToTarget
+        }
+    }
+}
+
+extension FlightRolePath {
+    var legs: [FlightLeg] {
+        // Coincident roles are still available to the local role overlay.
+        zip(points, points.dropFirst()).compactMap { from, to in
+            guard from.place.id != to.place.id else { return nil }
+            return FlightLeg(from: from.place, to: to.place, kind: to.role.legKind)
+        }
+    }
+}
+
 extension FlightRoute {
     func legs(origin: FlightPlace?, includeTarget: Bool) -> [FlightLeg] {
-        var result: [FlightLeg] = []
-        let firstProxyPlace = entry?.coordinate != nil ? entry : exit?.coordinate != nil ? exit : nil
-        if let origin, origin.coordinate != nil, let firstProxyPlace, firstProxyPlace.id != origin.id {
-            result.append(FlightLeg(from: origin, to: firstProxyPlace, kind: .originToEntry))
-        }
-        if let entry, let exit, entry.coordinate != nil, exit.coordinate != nil, entry.id != exit.id {
-            result.append(FlightLeg(from: entry, to: exit, kind: .entryToExit))
-        }
-        if includeTarget, let target, target.coordinate != nil {
-            let lastProxyPlace = exit?.coordinate != nil ? exit : entry?.coordinate != nil ? entry : nil
-            if let lastProxyPlace, lastProxyPlace.id != target.id {
-                result.append(FlightLeg(from: lastProxyPlace, to: target, kind: .exitToTarget))
-            } else if lastProxyPlace == nil, let origin, origin.coordinate != nil, origin.id != target.id {
-                result.append(FlightLeg(from: origin, to: target, kind: .exitToTarget))
-            }
-        }
-        return result
+        FlightRoleModel.path(route: self, origin: origin, includeTarget: includeTarget).legs
     }
 }
 

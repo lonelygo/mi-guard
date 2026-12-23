@@ -11,7 +11,7 @@ enum FlightMapRole: Int, CaseIterable, Hashable, Sendable {
         switch self {
         case .origin: return "起点"
         case .entry: return "代理接入"
-        case .exit: return "配置出口"
+        case .exit: return "出口"
         case .target: return "目标"
         }
     }
@@ -98,25 +98,22 @@ enum FlightRoleModel {
     }
 
     static func paths(routes: [FlightRoute], origin: FlightPlace?, includeTarget: Bool) -> [FlightRolePath] {
-        routes.map { route in
-            var points: [FlightRolePoint] = []
-            func append(_ place: FlightPlace?, role: FlightMapRole) {
-                guard let place, place.coordinate != nil else { return }
-                let point = FlightRolePoint(place: place, role: role)
-                if points.last != point { points.append(point) }
-            }
+        routes.map { path(route: $0, origin: origin, includeTarget: includeTarget) }
+    }
 
-            let firstProxy = route.entry?.coordinate != nil ? route.entry : route.exit?.coordinate != nil ? route.exit : nil
-            if firstProxy != nil {
-                append(origin, role: .origin)
-                append(route.entry, role: .entry)
-                append(route.exit, role: .exit)
-            } else if includeTarget, route.target?.coordinate != nil {
-                append(origin, role: .origin)
-            }
-            if includeTarget { append(route.target, role: .target) }
-            return FlightRolePath(id: route.id, points: points)
+    static func path(route: FlightRoute, origin: FlightPlace?, includeTarget: Bool) -> FlightRolePath {
+        var points: [FlightRolePoint] = []
+        func append(_ place: FlightPlace?, _ role: FlightMapRole) {
+            guard let place, place.coordinate != nil else { return }
+            points.append(FlightRolePoint(place: place, role: role))
         }
+        append(route.entry, .entry)
+        append(route.mapExit, .exit)
+        if includeTarget { append(route.target, .target) }
+        if !points.isEmpty, let origin, origin.coordinate != nil {
+            points.insert(FlightRolePoint(place: origin, role: .origin), at: 0)
+        }
+        return FlightRolePath(id: route.id, points: points)
     }
 
     static func clusters(paths: [FlightRolePath], origin: FlightPlace?) -> [FlightRoleCluster] {

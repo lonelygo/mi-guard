@@ -2,17 +2,21 @@ import SwiftUI
 
 struct FlightExitLabel: View {
     let observation: FlightObservedExit
+    var geography: String? = nil
     @Environment(\.flightUsesDracula) private var dracula
 
     var body: some View {
         let time = observation.at.formatted(date: .omitted, time: .standard)
         let place = [observation.country, observation.colo].compactMap { $0 }.joined(separator: " · ")
-        HStack(spacing: 6) {
-            Text("观测出口").font(.caption).flightSecondaryText()
+        let label = geography ?? "观测出口 \(observation.place?.id ?? "地区未知")"
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 8) {
+                Text(verbatim: label).font(.caption.weight(.medium)).lineLimit(2)
+                Text(time).font(.caption.monospacedDigit()).flightSecondaryText().fixedSize()
+            }
             Text(verbatim: observation.ip).font(.caption.monospaced().weight(.medium))
                 .foregroundColor(dracula ? FlightAppearancePalette.cyan : .accentColor)
-                .lineLimit(1).truncationMode(.middle).layoutPriority(1)
-            Text(time).font(.caption.monospacedDigit()).flightSecondaryText().lineLimit(1)
+                .lineLimit(1).minimumScaleFactor(0.8).truncationMode(.middle)
         }
         .help("最近探测 \(observation.ip)  \(place)  \(time)\n按策略组和节点匹配，单条请求的实际公网地址可能不同。")
     }

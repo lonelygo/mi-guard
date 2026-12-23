@@ -58,7 +58,9 @@ struct FlightFocusOverlay: View {
     let detail: FlightFocusDetail?
     let interval: Double?
     let live: Bool
+    let showTargets: Bool
     let point: CGPoint?
+    let stopXs: [CGFloat]
     let available: CGSize
     let top: CGFloat
     let trailing: CGFloat
@@ -69,8 +71,8 @@ struct FlightFocusOverlay: View {
     let evidenceRefreshRevision: Int
     let requestAction: ((String) -> Void)?
 
-    init(route: FlightRoute, detail: FlightFocusDetail?, interval: Double?, live: Bool, point: CGPoint?,
-         available: CGSize, top: CGFloat, trailing: CGFloat, close: (() -> Void)?,
+    init(route: FlightRoute, detail: FlightFocusDetail?, interval: Double?, live: Bool, showTargets: Bool = true, point: CGPoint?,
+         stopXs: [CGFloat] = [], available: CGSize, top: CGFloat, trailing: CGFloat, close: (() -> Void)?,
          evidenceSource: FlightEvidenceSource? = nil, horizon: FlightHorizon = .live,
          fullActivity: FlightActivity? = nil, evidenceRefreshRevision: Int = 0,
          requestAction: ((String) -> Void)? = nil) {
@@ -78,7 +80,9 @@ struct FlightFocusOverlay: View {
         self.detail = detail
         self.interval = interval
         self.live = live
+        self.showTargets = showTargets
         self.point = point
+        self.stopXs = stopXs
         self.available = available
         self.top = top
         self.trailing = trailing
@@ -90,13 +94,31 @@ struct FlightFocusOverlay: View {
         self.requestAction = requestAction
     }
 
+    // Leave space for the selected route's labels. A narrower card can fit
+    // beside the path even when a full-width card would cover the exit.
+    private func placement(anchor: CGFloat) -> (x: CGFloat, width: CGFloat) {
+        let right = available.width - trailing - 12
+        let ideal = min(350, max(160, right - 12))
+        if let first = stopXs.min(), let last = stopXs.max() {
+            let leftRoom = first - 17 - 12
+            let rightRoom = right - last - 43
+            if max(leftRoom, rightRoom) >= 240 {
+                if leftRoom >= rightRoom {
+                    let width = min(ideal, leftRoom)
+                    return (first - 17 - width, width)
+                }
+                return (last + 43, min(ideal, rightRoom))
+            }
+        }
+        let x = anchor + ideal + 17 <= right ? anchor + 17 : anchor - ideal - 17
+        return (max(12, min(x, right - ideal)), ideal)
+    }
+
     var body: some View {
-        let width = min(350, max(160, available.width - trailing - 24))
         let ceiling = max(90, available.height - top - 18)
         let anchor = point ?? CGPoint(x: trailing > 0 ? available.width - trailing : available.width * 0.5,
                                       y: available.height - 12)
-        let left = anchor.x + width + 26 <= available.width - trailing ? anchor.x + 17 : anchor.x - width - 17
-        let x = max(12, min(left, available.width - trailing - width - 12))
+        let (x, width) = placement(anchor: anchor.x)
         return Color.clear.frame(width: available.width, height: available.height)
             .allowsHitTesting(false)
             .overlay(alignment: .topLeading) {
@@ -139,8 +161,14 @@ struct FlightFocusOverlay: View {
                 Text(verbatim: rules.prefix(2).joined(separator: "  /  ") + (rules.count > 2 ? "  +\(rules.count - 2)" : ""))
                     .font(.caption).flightSecondaryText().lineLimit(1).help(rules.joined(separator: "、"))
             }
+            let geography = route.mapGeography(showTargets: showTargets)
             if let observation = route.observedExit, live && (close != nil || ceiling > 195) {
-                FlightExitLabel(observation: observation)
+                if observation.place == nil && !geography.isEmpty {
+                    Text(verbatim: geography).font(.caption.weight(.medium)).flightSecondaryText().lineLimit(2)
+                }
+                FlightExitLabel(observation: observation, geography: observation.place == nil ? nil : geography)
+            } else if !geography.isEmpty {
+                Text(verbatim: geography).font(.caption.weight(.medium)).flightSecondaryText().lineLimit(2)
             }
             if let front = route.configuredFront {
                 Text(verbatim: "配置前置 · \(front)").font(.caption).flightSecondaryText()
@@ -153,14 +181,14 @@ struct FlightFocusOverlay: View {
             }
             Text("\(route.activeConnections) 条\(live ? "活跃连接" : "观测")  ·  累计 \(FlightMapFormat.bytes(route.bytes))")
                 .font(.caption.monospacedDigit()).flightSecondaryText()
-            if close == nil, let hosts = detail?.hosts, !hosts.isEmpty, let interval, ceiling >= 160 {
+            if close == nil, let hosts = detail?.hosts, !hosts.isEmpty, let interval, ceiling >= 225 {
                 Divider()
                 HStack {
                     Text("活跃目标")
                     Spacer()
                     Text("合计速率")
                 }.font(.caption2.weight(.medium)).flightSecondaryText()
-                ForEach(hosts.prefix(ceiling < 235 ? 1 : 3)) { host in
+                ForEach(hosts.prefix(ceiling < 278 ? 1 : ceiling < 322 ? 2 : 3)) { host in
                     HStack(alignment: .top, spacing: 8) {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(verbatim: host.id).font(.callout).lineLimit(1).truncationMode(.middle)

@@ -44,7 +44,7 @@ test-macos-dashboard: cli
 	"$(BUILD_DIR)/dashboard-metrics-tests"
 	xcrun swiftc -warnings-as-errors $(SWIFT_FLAGS) $(DASHBOARD_SWIFT) tests/srgb_snapshot.swift tests/exit_map.swift tests/dashboard_window.swift -o "$(BUILD_DIR)/dashboard-window-tests"
 	"$(BUILD_DIR)/dashboard-window-tests" "$(abspath $(BUILD_DIR)/mihomo-guard)"
-	xcrun swiftc -warnings-as-errors $(SWIFT_FLAGS) deploy/macos/FlightMapData.swift deploy/macos/FlightMapGeometry.swift deploy/macos/FlightNaturalEarth.swift tests/flight_map.swift -o "$(BUILD_DIR)/flight-map-tests"
+	xcrun swiftc -warnings-as-errors $(SWIFT_FLAGS) deploy/macos/FlightMapData.swift deploy/macos/FlightMapGeometry.swift deploy/macos/FlightMapRoles.swift deploy/macos/FlightNaturalEarth.swift tests/flight_map.swift -o "$(BUILD_DIR)/flight-map-tests"
 	"$(BUILD_DIR)/flight-map-tests"
 	xcrun swiftc -warnings-as-errors $(SWIFT_FLAGS) deploy/macos/FlightMapData.swift deploy/macos/FlightAppRoutes.swift tests/flight_audit.swift -o "$(BUILD_DIR)/flight-audit-tests"
 	"$(BUILD_DIR)/flight-audit-tests"

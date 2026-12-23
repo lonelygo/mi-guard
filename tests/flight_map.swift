@@ -24,6 +24,7 @@ private enum FlightMapTests {
         let full = FlightRoute(id: "full", entry: hk, exit: sg, target: us)
         precondition(full.legs(origin: cn, includeTarget: true).count == 3)
         precondition(full.legs(origin: cn, includeTarget: false).count == 2)
+        testObservedExits(cn: cn, hk: hk, sg: sg, us: us)
 
         let size = CGSize(width: 360, height: 180)
         let west = FlightCoordinate(latitude: 35, longitude: 170)
@@ -130,6 +131,33 @@ private enum FlightMapTests {
         precondition(detailed.historicalOnly().live.isEmpty && detailed.historicalOnly().buckets == [recentA])
         precondition(connections.historicalOnly().activity == nil)
         print("Flight map tests passed")
+    }
+
+    private static func testObservedExits(cn: FlightPlace, hk: FlightPlace, sg: FlightPlace, us: FlightPlace) {
+        func trace(_ country: String?) -> FlightObservedExit {
+            FlightObservedExit(at: Date(), ip: "2001:db8::1", country: country, colo: "LHR")
+        }
+        let withEntry = FlightRoute(id: "entry", entry: hk, observedExit: trace("US"))
+        let entryLegs = withEntry.legs(origin: cn, includeTarget: true)
+        precondition(entryLegs.map(\.to.id) == ["HK", "US"], "An entry must not hide the observed exit")
+        precondition(entryLegs.map(\.kind) == [.originToEntry, .entryToExit])
+        let withTarget = FlightRoute(id: "target", target: us, observedExit: trace("SG"))
+        let onward = withTarget.legs(origin: cn, includeTarget: true)
+        precondition(onward.map(\.from.id) == ["CN", "SG"] && onward.map(\.to.id) == ["SG", "US"])
+        precondition(onward.map(\.kind) == [.entryToExit, .exitToTarget])
+        precondition(withTarget.legs(origin: cn, includeTarget: false).map(\.to.id) == ["SG"])
+        precondition(withTarget.legs(origin: nil, includeTarget: true).map(\.from.id) == ["SG"])
+        let only = FlightRoute(id: "only", observedExit: trace("sg"))
+        precondition(only.hasKnownGeography && only.legs(origin: cn, includeTarget: false).first?.to.id == "SG")
+
+        let conflict = FlightRoute(id: "conflict", exit: hk, observedExit: trace("US"))
+        precondition(conflict.exit?.id == "HK" && conflict.legs(origin: cn, includeTarget: false).first?.to.id == "US")
+        for unknown in [nil, "", "ZZ", "IAD"] as [String?] {
+            let fallback = FlightRoute(id: "fallback", exit: sg, observedExit: trace(unknown))
+            precondition(fallback.legs(origin: cn, includeTarget: false).map(\.to.id) == ["SG"])
+            let missing = FlightRoute(id: "missing", chain: "US", observedExit: trace(unknown))
+            precondition(!missing.hasKnownGeography && missing.legs(origin: cn, includeTarget: true).isEmpty)
+        }
     }
 
     private static func place(_ id: String, _ latitude: Double, _ longitude: Double) -> FlightPlace {

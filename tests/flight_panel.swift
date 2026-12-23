@@ -7,6 +7,7 @@ private enum FlightPanelTests {
         testCommand()
         testController()
         testMapEmptyStates()
+        testObservedExitProjection()
         testMapTrafficAndPicking()
         testHistoricalTargetHeat()
         testFocusDetails()
@@ -176,6 +177,32 @@ private enum FlightPanelTests {
         let empty = FlightMapEmptyState.resolve(routes: [], origin: cn, showTargets: true,
                                                 live: true, online: true, geoNotice: nil)
         precondition(empty?.title == "当前没有活跃连接")
+    }
+
+    private static func testObservedExitProjection() {
+        let snapshot = #"""
+        {"generatedAt":"2026-12-23T08:40:00Z","online":true,"preferredOriginID":"CN",
+         "live":[
+           {"id":"a","entry":{"id":"HK","name":"HK"},"observedExit":{"ip":"192.0.2.1","country":"US","at":"2026-12-23T08:30:00Z"}},
+           {"id":"b","target":{"id":"US","name":"US"},"observedExit":{"ip":"2001:db8::2","country":"SG","at":"2026-12-23T08:30:00Z"}}],
+         "activity":{"since":"2026-12-23T08:30:00Z","intervalSeconds":1,"coreMeter":false,
+           "total":{"active":2,"observed":{"up":0,"down":4},"recent":{"up":0,"down":2}},"links":[],
+           "connections":[
+            {"id":"1","routeID":"a","destination":"api.example:443","rule":"RuleSet","bytes":{"up":0,"down":2},"recent":{"up":0,"down":1}},
+            {"id":"2","routeID":"b","destination":"192.0.2.2:7844","rule":"Match","bytes":{"up":0,"down":2},"recent":{"up":0,"down":1}}]}}
+        """#
+        let data = try! FlightMapData.decodeLine(Data(snapshot.utf8))
+        let api = data.connectionProjection(matching: FlightConnectionSearchQuery("api.example")).frame
+        let matched = data.connectionProjection(matchOnly: true).frame
+        precondition(api.live.count == 1 && api.live[0].mapGeography(showTargets: true) == "代理接入 HK → 观测出口 US")
+        precondition(matched.live.count == 1 && matched.live[0].mapGeography(showTargets: true) == "观测出口 SG → 目标 US")
+        precondition(matched.live[0].mapGeography(showTargets: false) == "观测出口 SG")
+        precondition(FlightMapEmptyState.resolve(routes: matched.live, origin: data.origin(selectedID: nil),
+                                                 showTargets: false, live: true, online: true, geoNotice: nil) == nil)
+        let hk = api.live[0].entry
+        let configured = FlightRoute(id: "configured", exit: hk)
+        precondition(configured.mapGeography(showTargets: true) == "配置出口 HK")
+        precondition(data.historicalOnly().live.isEmpty)
     }
 
     private static func testMapTrafficAndPicking() {

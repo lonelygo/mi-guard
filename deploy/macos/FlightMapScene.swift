@@ -26,7 +26,7 @@ struct FlightRouteDrawing {
     }
     let id: String
     let legs: [Leg]
-    let markers: [String]
+    let markers: [FlightRolePoint]
     let weight: Double
     let width: CGFloat
     let upload: FlightPulse
@@ -86,22 +86,22 @@ struct FlightMapScene {
         }
         originID = input.origin?.id
         let visibleRolePaths = FlightRoleModel.paths(routes: input.routes, origin: input.origin, includeTarget: input.showTargets)
-        let observedRolePaths = FlightRoleModel.paths(routes: input.routes, origin: input.origin, includeTarget: true)
+        let observedRolePaths = input.showTargets ? visibleRolePaths
+            : FlightRoleModel.paths(routes: input.routes, origin: input.origin, includeTarget: true)
         rolePaths = visibleRolePaths
         roleClusters = FlightRoleModel.clusters(paths: visibleRolePaths, origin: input.origin)
         localRoleLinks = FlightRoleModel.localLinks(paths: visibleRolePaths)
         var places: [String: Marker] = [:]
-        func mark(_ place: FlightPlace?, _ kind: FlightLegKind) -> String? {
+        func mark(_ place: FlightPlace?, _ kind: FlightLegKind) {
             guard let place, let coordinate = place.coordinate,
-                  let point = FlightProjection.point(for: coordinate, in: size) else { return nil }
+                  let point = FlightProjection.point(for: coordinate, in: size) else { return }
             places[place.id] = Marker(place: place, point: point.applying(translation), kind: kind)
-            return place.id
         }
-        _ = mark(input.origin, .originToEntry)
+        mark(input.origin, .originToEntry)
         let prior = Dictionary(uniqueKeysWithValues: (previous?.drawings ?? []).map { ($0.id, $0) })
         let maxObserved = Double(max(1, input.routes.map(\.bytes).max() ?? 1))
-        let items: [FlightRouteDrawing] = input.routes.map { route in
-            let legs = route.legs(origin: input.origin, includeTarget: input.showTargets).compactMap { leg -> FlightRouteDrawing.Leg? in
+        let items: [FlightRouteDrawing] = zip(input.routes, visibleRolePaths).map { route, path in
+            let legs = path.legs.compactMap { leg -> FlightRouteDrawing.Leg? in
                 guard let from = leg.from.coordinate, let to = leg.to.coordinate else { return nil }
                 let curves = FlightProjection.shiftedArcs(from: from, to: to, in: size).map {
                     ($0.0.applying(translation), $0.1.applying(translation), $0.2.applying(translation))
@@ -115,14 +115,14 @@ struct FlightMapScene {
                 let hitArea = path.copy(strokingWithWidth: 16, lineCap: .round, lineJoin: .round, miterLimit: 1)
                 return FlightRouteDrawing.Leg(kind: leg.kind, stroke: path, hitArea: hitArea, curves: curves)
             }
-            let ids = [mark(route.entry, .originToEntry), mark(route.exit, .entryToExit),
-                       input.showTargets ? mark(route.target, .exitToTarget) : nil].compactMap { $0 }
+            let stops = path.points.filter { $0.role != .origin }
+            for stop in stops { mark(stop.place, stop.role.legKind) }
             let seconds = input.interval ?? 0
             let up = input.live && seconds > 0 ? Double(max(0, route.recent?.up ?? 0)) / seconds : 0
             let down = input.live && seconds > 0 ? Double(max(0, route.recent?.down ?? 0)) / seconds : 0
             let weight = input.live ? up + down : Double(route.bytes)
             let amount = input.live ? Self.intensity(weight) : log1p(weight) / log1p(maxObserved)
-            return FlightRouteDrawing(id: route.id, legs: legs, markers: ids, weight: weight,
+            return FlightRouteDrawing(id: route.id, legs: legs, markers: stops, weight: weight,
                                       width: weight == 0 ? 0.9 : 1.5 + 2.5 * amount,
                                       upload: FlightPulse(bytesPerSecond: up, at: now, previous: prior[route.id]?.upload, seed: 0.21),
                                       download: FlightPulse(bytesPerSecond: down, at: now, previous: prior[route.id]?.download, seed: 0.43))
@@ -159,12 +159,21 @@ struct FlightMapScene {
         }
     }
 
+    func visibleStopXs(for id: String, viewport: FlightViewport) -> [CGFloat] {
+        guard let path = rolePaths.first(where: { $0.id == id }) else { return [] }
+        return path.points.compactMap { stop in
+            guard let marker = markers[stop.place.id] else { return nil }
+            let point = viewport.screenPoint(from: marker.point, in: rect)
+            return rect.contains(point) ? point.x : nil
+        }
+    }
+
     private func hit(_ item: FlightRouteDrawing, _ point: CGPoint) -> Bool {
         func touchesMarker(_ id: String) -> Bool {
             guard let p = markers[id]?.point else { return false }
             return hypot(p.x - point.x, p.y - point.y) <= 9
         }
-        if item.markers.contains(where: touchesMarker) { return true }
+        if item.markers.contains(where: { touchesMarker($0.place.id) }) { return true }
         if !item.legs.isEmpty, let originID, touchesMarker(originID) { return true }
         return item.legs.contains { $0.hitArea.boundingBoxOfPath.contains(point) && $0.hitArea.contains(point) }
     }

@@ -355,6 +355,14 @@ struct FlightObservedExit: Decodable, Hashable, Sendable {
     let ip: String
     let country: String?
     let colo: String?
+
+    // The helper matches a fresh trace to the direct selector and leaf.
+    // Only its country describes the exit. colo names Cloudflare's edge.
+    var place: FlightPlace? {
+        guard let code = country?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased(),
+              code.count == 2, FlightOrigins.coordinate(for: code) != nil else { return nil }
+        return FlightPlace(id: code, name: code, countryCode: code, latitude: nil, longitude: nil)
+    }
 }
 
 struct FlightRoute: Decodable, Hashable, Identifiable, Sendable {
@@ -413,7 +421,9 @@ struct FlightRoute: Decodable, Hashable, Identifiable, Sendable {
     }
 
     var bytes: Int64 { FlightMapData.addBytes(uploadBytes, downloadBytes) }
-    var hasKnownGeography: Bool { entry?.coordinate != nil || exit?.coordinate != nil || target?.coordinate != nil }
+    // Keep the original configured exit intact for filters and history.
+    var mapExit: FlightPlace? { observedExit?.place ?? exit }
+    var hasKnownGeography: Bool { entry?.coordinate != nil || mapExit?.coordinate != nil || target?.coordinate != nil }
 }
 
 struct FlightBucket: Decodable, Hashable, Sendable {

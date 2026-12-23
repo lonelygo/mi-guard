@@ -74,6 +74,7 @@ struct ExitRegionLayout {
 
 struct ExitRegionMap: View {
     let index: ExitMapIndex
+    @StateObject private var sceneCache = FlightSceneCache()
     @Binding var filter: ExitMapFilter
     @Environment(\.flightUsesDracula) private var dracula
     @Environment(\.colorScheme) private var scheme
@@ -90,7 +91,9 @@ struct ExitRegionMap: View {
                     ExitUSBackdrop(layout: layout, selected: index.selection?.city)
                         .accessibilityHidden(true).allowsHitTesting(false)
                 } else {
-                    FlightMapCanvas(routes: [], origin: nil, showTargets: false, animated: false, interval: nil,
+                    let scene = sceneCache.scene(.init(routes: [], origin: nil, showTargets: false, live: false,
+                                                       interval: nil, size: layout.world.size, top: 0, bottom: 0))
+                    FlightMapCanvas(scene: scene, animated: false, interval: nil,
                                     selectedRouteID: nil, focusedRouteID: nil, topReserved: 0, bottomReserved: 0,
                                     emptyState: nil, hover: { _, _ in }, select: { _ in })
                         .frame(width: layout.world.width, height: layout.world.height)

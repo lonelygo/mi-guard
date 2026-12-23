@@ -34,11 +34,49 @@ private enum FlightViewportTests {
         viewport.reset()
         precondition(viewport == .identity)
         testTransformedRoutePicking()
+        testObservedExitPicking()
         print("Flight viewport tests passed")
     }
 
     private static func distance(_ left: CGPoint, _ right: CGPoint) -> CGFloat {
         hypot(left.x - right.x, left.y - right.y)
+    }
+
+    private static func testObservedExitPicking() {
+        func region(_ code: String) -> FlightPlace {
+            FlightPlace(id: code, name: code, countryCode: code, latitude: nil, longitude: nil)
+        }
+        func trace(_ code: String) -> FlightObservedExit {
+            FlightObservedExit(at: Date(), ip: "2001:db8::2", country: code, colo: "LHR")
+        }
+        let first = FlightRoute(id: "first", entry: region("HK"), observedExit: trace("US"))
+        let second = FlightRoute(id: "second", target: region("US"), observedExit: trace("SG"))
+        func scene(_ routes: [FlightRoute], targets: Bool = true) -> FlightMapScene {
+            FlightMapScene(.init(routes: routes, origin: region("CN"), showTargets: targets, live: true,
+                                 interval: 1, size: CGSize(width: 900, height: 580), top: 40, bottom: 50), at: 1)
+        }
+        let both = scene([first, second])
+        precondition(both.rolePaths[0].points.map(\.role) == [.origin, .entry, .exit])
+        precondition(both.rolePaths[1].points.map(\.role) == [.origin, .exit, .target])
+        precondition(both.roleClusters.first { $0.id == "US" }?.roles == [.exit, .target])
+        for item in both.drawings {
+            precondition(item.legs.count == 2)
+            let exit = item.markers.first { $0.role == .exit }!
+            precondition(exit.place.id == (item.id == first.id ? "US" : "SG"))
+            let anchor = both.markers[exit.place.id]!.point
+            precondition(both.route(at: anchor, preferred: item.id) == item.id)
+            for leg in item.legs {
+                let curve = leg.curves.first!
+                let point = FlightProjection.quadraticPoint(0.5, start: curve.0, control: curve.1, end: curve.2)
+                precondition(both.route(at: point, preferred: nil) == item.id)
+            }
+        }
+        let hidden = scene([second], targets: false)
+        precondition(Set(hidden.markers.keys) == ["CN", "SG"])
+        precondition(hidden.drawings[0].legs.map(\.kind) == [.entryToExit])
+        let local = scene([FlightRoute(id: "local", entry: region("SG"), target: region("SG"), observedExit: trace("SG"))])
+        precondition(local.drawings[0].legs.count == 1 && local.localRoleLinks.count == 2)
+        precondition(local.rolePaths[0].roles(at: "SG") == [.entry, .exit, .target])
     }
 
     private static func testTransformedRoutePicking() {
