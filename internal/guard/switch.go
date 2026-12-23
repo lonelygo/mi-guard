@@ -78,6 +78,15 @@ func (r *Runner) selectRanked(
 				return false, ErrExitChanged
 			}
 		}
+		if event != nil && event.Source == "daemon" && owned == original {
+			reason, readErr := r.automaticBlock(group.Name, original, event.Trigger)
+			if readErr != nil {
+				return false, readErr
+			}
+			if reason != "" {
+				return false, fmt.Errorf("%w: %s", ErrManualOverride, reason)
+			}
+		}
 		if selectErr := r.Core.Select(ctx, group.Name, node); selectErr != nil {
 			observed, readErr := r.readSelectionAfterUncertainWrite(group.Name)
 			if readErr != nil {
@@ -407,6 +416,10 @@ func (r *Runner) notifySwitch(group config.Group, oldNode string, result model.S
 		reason = "手动选择"
 	case "slowConfirmation":
 		reason = "持续降速确认"
+	case "manualTolerance":
+		reason = "手选节点超出容差"
+	case "probeOnlyRecovery":
+		reason = "原节点已改为仅探测"
 	case "hardFailure":
 		reason = "链路故障恢复"
 	case "countryRecovery":

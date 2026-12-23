@@ -15,6 +15,7 @@ import (
 )
 
 type Input struct {
+	Stability   []history.StabilityEvent
 	Config      config.Config
 	From, Until time.Time
 	Inventory   map[string]model.Proxy
@@ -24,10 +25,15 @@ type Input struct {
 }
 
 type Board struct {
-	From     time.Time `json:"from"`
-	Until    time.Time `json:"until"`
-	Groups   []Group   `json:"groups"`
-	Warnings []string  `json:"warnings,omitempty"`
+	Unattributed    *Stability `json:"unattributed,omitempty"`
+	AppWatch        bool       `json:"appWatch"`
+	IdleSeconds     int        `json:"idleSeconds"`
+	TargetCount     int        `json:"targetCount"`
+	IntervalSeconds int        `json:"intervalSeconds"`
+	From            time.Time  `json:"from"`
+	Until           time.Time  `json:"until"`
+	Groups          []Group    `json:"groups"`
+	Warnings        []string   `json:"warnings,omitempty"`
 }
 
 type Group struct {
@@ -59,6 +65,8 @@ type Bin struct {
 }
 
 type Row struct {
+	Stability     *Stability           `json:"stability,omitempty"`
+	ProbeOnly     bool                 `json:"probeOnly,omitempty"`
 	LastTrace     *history.ScoreEvent  `json:"lastTrace,omitempty"`
 	Countries     map[string]int       `json:"countries,omitempty"`
 	Bins          []Bin                `json:"bins,omitempty"`
@@ -106,6 +114,15 @@ func validName(name string) bool {
 
 func Build(in Input) Board {
 	b := Board{From: in.From, Until: in.Until, Groups: []Group{}}
+	b.AppWatch = in.Config.AppWatch.Enabled
+	b.IdleSeconds = int(in.Config.LongConnection.Idle.Seconds())
+	b.TargetCount = len(in.Config.LongConnection.Targets)
+	b.IntervalSeconds = int(in.Config.LongConnection.Interval.Seconds())
+	for _, e := range in.Stability {
+		if e.Kind == history.StabilityApp && e.Group == "" && !e.At.Before(in.From) && e.At.Before(in.Until) {
+			observeStability(&b.Unattributed, e)
+		}
+	}
 	// Direct selectors first. A front's physical evidence and a production
 	// tunnel's final evidence are never pooled, even for identical node names.
 	for _, path := range []string{"direct", "front", "final"} {
@@ -262,7 +279,21 @@ func buildGroup(in Input, c config.Group, path string) Group {
 		addSweep(e)
 	}
 
+	if path != "final" {
+		for _, e := range in.Stability {
+			if e.Group != c.Name || !within(e.At) || !validName(e.Node) {
+				continue
+			}
+			observeStability(&get(e.Node).Stability, e)
+			// Never assign a standalone application event to a country or an
+			// unobserved IP by using the selector's current choice.
+			if ip := ips[e.IP]; ip != nil && e.TraceAt != nil {
+				observeStability(&ip.Stability, e)
+			}
+		}
+	}
 	for _, n := range nodes {
+		n.ProbeOnly = path != "final" && c.Excluded(n.Name)
 		n.finish(in.From, in.Until, g.Target, false)
 		if n.LastTrace != nil && n.Present && in.Until.Sub(*n.LastTrace.TraceAt) <= 24*time.Hour {
 			ips[n.LastTrace.IP].Present = true

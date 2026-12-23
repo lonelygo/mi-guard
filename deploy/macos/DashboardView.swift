@@ -857,7 +857,14 @@ private struct SelectionGroupRow: View {
         VStack(alignment: .leading, spacing: 6) {
             DashboardDisclosureButton(isExpanded: $expanded) {
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(verbatim: group.name).font(.callout.weight(.semibold))
+                    HStack(spacing: 8) {
+                        Text(verbatim: group.name).font(.callout.weight(.semibold))
+                        if group.effectiveRole == .managed {
+                            TimelineView(.periodic(from: .now, by: 30)) { clock in
+                                selectionState(at: clock.date)
+                            }
+                        }
+                    }
                     Text(verbatim: groupSubtitle)
                         .font(.caption).flightSecondaryText()
                     if let expected = group.expectedCountry {
@@ -883,6 +890,9 @@ private struct SelectionGroupRow: View {
             .lineLimit(1).truncationMode(.middle).padding(.vertical, 2)
             if expanded {
                 VStack(alignment: .leading, spacing: 5) {
+                    if group.effectiveRole == .managed {
+                        selectorControls
+                    }
                     if let start = group.since, let end = group.lastSeen {
                         Text(verbatim: "观测时段  " + DashboardFormat.stamp.string(from: start) + " – " + DashboardFormat.stamp.string(from: end))
                         if group.guardSelected { Text("起于守护进程确认切换") }
@@ -929,6 +939,70 @@ private struct SelectionGroupRow: View {
                 .font(.callout).flightSecondaryText().textSelection(.enabled).padding(.bottom, 5)
             }
         }
+    }
+
+    @ViewBuilder private func selectionState(at date: Date) -> some View {
+        HStack(spacing: 6) {
+            if group.control?.mode == "pause" {
+                Label("已暂停", systemImage: "pause.circle").foregroundColor(.orange)
+            } else if let c = group.control, c.isPinned(group.node, at: date), let until = c.until {
+                Label("固定至 " + DashboardFormat.shortStamp.string(from: until), systemImage: "pin.fill")
+                    .foregroundColor(DashboardStyle.accent)
+            } else if group.control?.manualNode == group.node, !group.node.isEmpty {
+                Label("手选", systemImage: "hand.point.up.left").foregroundColor(DashboardStyle.accent)
+            }
+            if group.probeOnly == true {
+                Text("仅探测").foregroundColor(.orange)
+            }
+        }
+        .font(.caption.weight(.medium))
+    }
+
+    private var selectorControls: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 10) {
+                Menu {
+                    Section("固定当前节点") {
+                        Button("固定 15 分钟") { setControl("pin", "15m") }
+                        Button("固定 1 小时") { setControl("pin", "1h") }
+                        Button("固定 4 小时") { setControl("pin", "4h") }
+                        Button("固定 1 小时，允许断网恢复") { setControl("pin", "1h", true) }
+                    }.disabled(group.node.isEmpty)
+                    Divider()
+                    Button("暂停自动选线，继续监测") { setControl("pause") }
+                        .disabled(group.control?.mode == "pause")
+                    Button("恢复自动选线") { setControl("resume") }
+                        .disabled(group.control?.mode == nil)
+                } label: {
+                    Label("自动选线", systemImage: "slider.horizontal.3")
+                }
+                .fixedSize().disabled(inspector.controlling != nil)
+                .accessibilityIdentifier("selector-control:" + group.name)
+                if inspector.controlling == group.name { ProgressView().controlSize(.small) }
+                if let bandwidth = group.manualBandwidthPct, let delay = group.manualLatencyPct {
+                    Text("保留手选    带宽 ≥ \(DashboardFormat.number(bandwidth))%    延迟 ≤ \(DashboardFormat.number(delay))%")
+                        .font(.caption).monospacedDigit().help("与同一个合格替代节点比较。健康检查和地区校验继续生效。")
+                }
+            }
+            if group.control?.mode == "pause" {
+                Text("保持监测，暂停所有自动切换，直到手动恢复。").font(.caption)
+            } else if let c = group.control, c.isPinned(group.node, at: Date()) {
+                Text(c.allowHardFailure == true ? "固定期间仅连续心跳失败可触发恢复。" : "固定期间不会因断网或地区异常自动切换。")
+                    .font(.caption)
+            }
+            if let re = group.excludeRegex {
+                Text(verbatim: "仅探测，不自动选用    " + re).font(.caption.monospaced()).textSelection(.enabled)
+            }
+            if let problem = inspector.controlError, problem.group == group.name {
+                Label(problem.message, systemImage: "exclamationmark.triangle").foregroundColor(.orange)
+            }
+        }
+        .padding(.vertical, 5)
+    }
+
+    private func setControl(_ mode: String, _ duration: String? = nil, _ allowRecovery: Bool = false) {
+        inspector.setControl(group, source: source, mode: mode, duration: duration, allowRecovery: allowRecovery,
+                             completion: refresh)
     }
 
     private var groupSubtitle: String {

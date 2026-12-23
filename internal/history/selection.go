@@ -73,6 +73,12 @@ func (s *Store) RecordSelection(ctx context.Context, group, node string, at time
 				change = &ScoreEvent{At: at, Kind: ScoreSwitch, Group: group, Node: node, Before: current.Node, Source: source}
 			}
 			if switched || current.Node != node {
+				// A first observation alone does not prove a manual change.
+				if current.Node != "" || switched {
+					if err := s.SelectionOrigin(ctx, group, node, !switched); err != nil {
+						return err
+					}
+				}
 				current.Node = node
 				current.Since = at
 				current.GuardSelected = switched

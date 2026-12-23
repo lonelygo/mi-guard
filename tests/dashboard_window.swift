@@ -52,6 +52,24 @@ private struct DashboardWindowTests {
         precondition(first.groups[2].expectedCountry == "SG" && first.groups[2].memberGoogle?.observedCountry == "SG")
         precondition(Set(first.samples.map(\.streams)) == [1, 4])
         precondition(first.samples.contains { !$0.successful })
+        // The App talks to the bundled CLI. This offline test uses a temporary
+        // configuration with a space in its path and no reachable controller.
+        let source = ExitProbeSource(readerURL: controller.readerURL, configURL: config)
+        for mode in ["pause", "resume"] {
+            let row = first.groups[0]
+            var completed = false
+            controller.exitInspector.setControl(row, source: source, mode: mode) { completed = true }
+            for _ in 0..<250 {
+                if completed { break }
+                try await Task.sleep(nanoseconds: 20_000_000)
+            }
+            precondition(completed && controller.exitInspector.controlError == nil)
+            controller.refresh()
+            try await waitForRead(controller)
+            let updated = try requireSnapshot(controller)
+            precondition(updated.groups[0].control?.mode == (mode == "pause" ? "pause" : nil))
+            precondition(updated.groups[1].control == nil && updated.samples.count == first.samples.count)
+        }
         let history = DashboardHistory(first.samples)
         let allTime = Date.distantPast...Date.distantFuture
         let four = history.preferred.first { $0.profile.streams == 4 }!

@@ -3,8 +3,6 @@ package guard
 import (
 	"context"
 	"errors"
-	"regexp"
-	"slices"
 
 	"github.com/lonelygo/mi-guard/internal/config"
 	"github.com/lonelygo/mi-guard/internal/history"
@@ -38,13 +36,6 @@ func (r *Runner) Survey(ctx context.Context, group config.Group) (SurveyResult, 
 func (r *Runner) surveyNodes(ctx context.Context, group config.Group, target ExitTarget) (SurveyResult, error) {
 	var result SurveyResult
 	nodes := target.Nodes
-	if group.Exclude != "" {
-		exclude, err := regexp.Compile(group.Exclude)
-		if err != nil {
-			return result, ErrExitConfiguration
-		}
-		nodes = slices.DeleteFunc(nodes, exclude.MatchString)
-	}
 	if target.Current == "" || len(nodes) == 0 {
 		return result, ErrExitChanged
 	}

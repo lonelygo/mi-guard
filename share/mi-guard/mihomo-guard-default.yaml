@@ -48,24 +48,29 @@ speedtest:
 # bench --streams 和 --bytes-per-stream 可覆盖当次手动测速。--bytes 单独指定本次每节点的总额度。
 # 机场的流量倍率、协议开销需另计。
 
+# 仅检查隔离隧道上的 TLS 1.3 / HTTP/2；不发送应用请求或帐号凭据。
+long_connection:
+  interval: 0s               # 默认不定时发起。建议按需使用 stability --probe，或设置 12h。
+  idle: 75s                  # 首次 PING 确认后等待，再验证同一连接，范围 1s 到 10m。
+  ping_interval: 0s          # 0 表示全程静默。设为 20s 可对照周期 PING。
+  timeout: 8s                # 建连及每次应答的等待上限。
+  targets: [https://cloudflare-dns.com] # 可换成自有的 HTTPS 服务，最多 8 个，仅填写源站。
+
+# 按需只读新增的生成错误和瞬时路径，不存正文、域名明细或连接日志。
+app_watch:
+  enabled: false
+  log_path: ~/Library/Logs/Antigravity/language_server.log
+
 selection:
+  manual_bandwidth_pct: 50   # 手选节点带宽至少达到合格替代节点的 50%。
+  manual_latency_pct: 150    # 手选节点延迟最多为同一替代节点的 150%。两项均满足时保留手选。
   severe_drop_pct: 20         # 降速确认门槛（大于 0、小于 100）。默认当前速度降至历史正常中位数的 80% 即复测。
   near_best_pct: 20           # 通过延迟筛选的节点中，达到最快带宽的 80% 即进入优先档。容差范围 0 到 100。
   latency_outlier_factor: 1.5 # 先排除高于本组历史 HTTP 延迟均值 1.5 倍的候选，再按带宽选优。0 关闭，非零值至少为 1。
   slow_confirmations: 2       # 至少 2 次，包含初次观察到的降速。
-  sync_direct_on_warp_switch: true # 前置实际切换成功后，尝试让对应的手动组选择同一节点。
-  follow_groups: {}           # 键为前置组全名，值为等价普通组全名；同一前置的映射优先于旧的 groups[].direct。
-  # 例如把上一行替换成以下映射，名称须与 Mihomo 完全一致。
-  # follow_groups:
-  #   primary-group-1: direct-group-1
-  #   primary-group-2: direct-group-2
-  google_country: {}          # 按完整组名启用 Google 条款地区校验。支持 US 和 SG。
-  # 启用示例，替换上一行。列出的直出组独立监测、恢复，停止跟随前置组。
-  # google_country:
-  #   primary-group-1: US      # 校验前置物理节点，独立观测当前链式最终出口。
-  #   direct-group-1: US
-  #   primary-group-2: SG
-  #   direct-group-2: SG
+  sync_direct_on_warp_switch: true # 兼容旧的 chain + direct 或 follow_groups。新式 follow_group 单独生效。
+  follow_groups: {}
+  google_country: {}          # 按主组完整名称开启既有校验，如 {direct-group-1: US, direct-group-2: SG}。
   max_sample_age: 36h         # 选取复测备选时可复用的历史带宽样本年龄上限，须大于 0。
 
 history:
@@ -86,44 +91,27 @@ notifications:
   exit_change: true          # 同一节点的出口 IP 变更时发送合并通知，关闭后仍保留本地事件。
   helper: auto               # 自动找到安装包、源码构建或用户 Applications 下的助手，也可指定 .app 或可执行文件路径。
 
-# 省略 groups 会使用下面两个默认链式示例。显式提供 groups 会替换整个列表。
-# 要保留这两项，可在它们后面追加其他链或手动选择组。daemon 至少需要一项。
-# 仅手动指定组、节点或来源测速时可写 groups: []。
-#
-# name 必须是 Mihomo 中可写 select 组的完整名称，包括 emoji、空格和标点。
-# chain 模式用 name 选择链式前置，要求填写不同名的 chain，可选择性地添加跟随组 direct。
-# 下例中，Mihomo 链节点 dialer-proxy-1 通过 dialer-proxy: primary-group-1 使用前置组。
-# selector 模式直接管理 name，省略 chain 和 direct。可应用的节点须直接属于 name，也须在 test_group 中。
-# 各组的 name、chain、direct 和专用测速组的名称应各自唯一。已用 direct 指定的组可直接列入 google_country。
-# geo_proxy 和 expected_geo 成对设置，留空时跳过旧版域名校验。
-# 列入 google_country 的组以 Google 条款地区为准，忽略旧版域名回退。当前链式最终出口需要独立的固定监听。
-# 设置 geo_proxy 时，其监听在 chain 模式绑定 chain，在 selector 模式绑定 name。
+# 只列需要主动监测的可写 select 组。显式 groups 替换整个列表，纯手动测速可写 groups: []。
+# 节点必须是主组和 mi-guard-bench 的直接成员。组名需要与内核完全一致。
+# 可选 follow_group 只在主组确认换线后尝试选择同名成员，失败不撤销主组。
+# 联动目标不能同时是主组、另一主组的联动目标或隔离测速组。
 groups:
-  - name: primary-group-1
-    mode: chain                 # 省略 mode 也按 chain 处理，兼容 v0.1.0 配置。
-    chain: dialer-proxy-1       # 选线后验证此链节点的实际路径。
-    direct: direct-group-1      # 可选的跟随组，留空即只切前置。该组跟随失败时保留健康前置。
-    geo_proxy: http://127.0.0.1:7898 # 用于地区检查的回环 HTTP/SOCKS 监听地址，须带端口。
-    expected_geo: .google.com   # 与 geo_url 返回的文本去除首尾空白后的值精确比较。
-    strict_geo: false           # false 时可回退到首个链路可用候选。true 要求该候选同时通过地区校验。
-    exclude_regex: ""          # 按生效节点名排除候选，使用 Go 正则。留空即保留所有合格成员。
-    min_mbps: 0                # 绝对带宽下限，单位 Mbps。0 关闭。可用于无历史时发现降速、筛除低于下限的已测候选。
-  - name: primary-group-2
-    mode: chain
-    chain: dialer-proxy-2       # Mihomo 中设置 dialer-proxy: primary-group-2。
-    direct: direct-group-2
-    geo_proxy: ""              # 第二组默认跳过地区检查。
-    expected_geo: ""
-    strict_geo: false
+  - name: direct-group-1
+    mode: selector
+    follow_group: ""            # 如 primary-group-1，留空不联动 WARP-US 前置
+    exclude_regex: ""           # 匹配的节点保留测速和观察，不参与自动选线。使用 Go 正则。
+    min_mbps: 0                 # 绝对带宽下限，0 关闭。
+  - name: direct-group-2
+    mode: selector
+    # follow_group: primary-group-2    # 例：新加坡节点 → WARP-SG 前置
     exclude_regex: ""
     min_mbps: 0
 
-  # 增加第三条链式前置时，把名称换成实际对象名并取消以下条目的注释。
-  # - name: primary-group-3
+  # 仍支持以链式前置为主体的旧配置。有需要时用它替换上面的相应主组。
+  # - name: primary-group-1
   #   mode: chain
-  #   chain: dialer-proxy-3
-  #   direct: direct-group-3
-
-  # 只切一个额外手动组时，在同一个 groups 列表中追加以下两行。
-  # - name: optional-selector-group
-  #   mode: selector
+  #   chain: dialer-proxy-1
+  #   direct: direct-group-1
+  #   geo_proxy: http://127.0.0.1:7898
+  #   expected_geo: .google.com
+  #   strict_geo: false

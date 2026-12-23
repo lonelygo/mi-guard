@@ -90,8 +90,23 @@ func (r *Runner) applySelections(ctx context.Context, target BenchTarget, ranked
 			results = append(results, primary)
 			return nil
 		}
+		if !bench {
+			reason, err := r.automaticBlock(group.Name, current.Now, event.Trigger)
+			if err != nil {
+				return err
+			}
+			if reason != "" {
+				primary.Reason = reason
+				results = append(results, primary)
+				return nil
+			}
+		}
 		var eligible []model.Sample
 		for _, sample := range ranked {
+			if group.Excluded(sample.Node) {
+				recordCandidate(sample.Node, "probeOnly", false)
+				continue
+			}
 			unmeasured := !bench && group.GoogleCountry == "" && event.Trigger == "hardFailure" && sample.Mbps == 0
 			if sample.Error != "" || sample.Failures > 0 && sample.Failures >= sample.Attempts ||
 				!unmeasured && (sample.Mbps <= 0 || math.IsNaN(sample.Mbps) || math.IsInf(sample.Mbps, 0)) {
@@ -111,6 +126,9 @@ func (r *Runner) applySelections(ctx context.Context, target BenchTarget, ranked
 				return r.recordSelection(ctx, primary, primaryObserved)
 			}
 			primary.Reason = "没有测速成功且可直接选择的候选节点"
+			if allProbeOnly(group, target.Evidence) {
+				primary.Reason = "所有候选仅探测，保留当前节点"
+			}
 			if allBandwidthExcluded(target.LatencyGate, target.Evidence) {
 				primary.Reason = noLatencyCandidate
 			}
@@ -145,6 +163,9 @@ func (r *Runner) applySelections(ctx context.Context, target BenchTarget, ranked
 		}
 		results = append(results, primary)
 		recordErr := r.recordSelection(ctx, primary, primaryObserved)
+		if bench && primary.Action == "switched" && r.Store != nil {
+			recordErr = errors.Join(recordErr, r.Store.SelectionOrigin(ctx, group.Name, chosen.Node, true))
+		}
 		if primary.Action == "kept" {
 			return recordErr
 		}
@@ -154,19 +175,19 @@ func (r *Runner) applySelections(ctx context.Context, target BenchTarget, ranked
 			followDetail := outcome.Reason
 			switch outcome.Action {
 			case "switched":
-				followDetail = "直出组已跟随"
+				followDetail = followMessage(group, true)
 			case "kept":
-				followDetail = "直出组已选中该节点"
+				followDetail = followMessage(group, false)
 			case "skipped":
 				if !bench {
-					r.logWarn("direct group follow skipped", "group", follower, "node", chosen.Node, "reason", outcome.Reason)
+					r.logWarn("linked selector follow skipped", "group", follower, "node", chosen.Node, "reason", outcome.Reason)
 				}
 			}
 			if detail != "" {
 				detail += "；"
 			}
 			detail += followDetail
-			if bench {
+			if bench && group.Follow == "" {
 				recordErr = errors.Join(recordErr, followErr)
 			}
 			recordErr = errors.Join(recordErr, r.recordSelection(ctx, outcome, followerObserved))
@@ -175,6 +196,13 @@ func (r *Runner) applySelections(ctx context.Context, target BenchTarget, ranked
 		return recordErr
 	})
 	completeDecision(&event, results, resultErr)
+	if event.Trigger == "manualTolerance" && event.Action == "switched" {
+		if before, ok := sampleFor(target.Current, target.Evidence); ok {
+			detail := r.manualComparison(before, notificationResult)
+			event.Reason = joinSelectionDetail(detail, event.Reason)
+			notificationDetail = joinSelectionDetail(detail, notificationDetail)
+		}
+	}
 	decisionErr := recordDecision(ctx, r.Store, event)
 	eventID := ""
 	if decisionErr == nil && r.Store != nil {
@@ -189,6 +217,17 @@ func (r *Runner) applySelections(ctx context.Context, target BenchTarget, ranked
 		r.reportCountryDecision(ctx, group, event, eventID)
 	}
 	return results, resultErr
+}
+
+func followMessage(group config.Group, changed bool) string {
+	label := "直出组"
+	if group.Follow != "" || group.Mode == config.GroupModeSelector {
+		label = "联动组"
+	}
+	if changed {
+		return label + "已跟随"
+	}
+	return label + "已选中该节点"
 }
 
 const noLatencyCandidate = "延迟筛选后没有合格候选，保留当前节点"
@@ -232,7 +271,7 @@ func (r *Runner) followUnderLock(ctx context.Context, name string, before model.
 		return out, nil
 	}
 	if name == r.Cfg.Mihomo.TestGroup || name == primary.Name {
-		out.Reason = "跟随目标是测速专用组或前置组本身"
+		out.Reason = "跟随目标是测速专用组或主组本身"
 		return out, nil
 	}
 	if snapshotErr != nil {

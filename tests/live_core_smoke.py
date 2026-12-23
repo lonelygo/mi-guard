@@ -761,6 +761,44 @@ def check_egress(
     assert all(selection(port, secret, g) == current for g, current in initial.items())
 
 
+def check_primary_controls(guard: Path, source: Path, port: int, secret: str) -> dict:
+    """Exercise the selector-first path only on the synthetic loopback core."""
+    config = source.with_name("primary-check.yaml")
+    text = source.read_text().split("groups:\n  - name: Managed")[0]
+    text = text.replace("sync_direct_on_warp_switch: true", "sync_direct_on_warp_switch: false")
+    text = text.replace("follow_groups: {Managed: Mirror}", "follow_groups: {}")
+    text = text.replace("map-action-history.json", "primary-history.json")
+    config.write_text(text + """groups:
+  - name: Mirror
+    mode: selector
+    follow_group: Managed
+    exclude_regex: '^Node (Dead|Fast)$'
+""")
+    for group in ("Mirror", "Managed"):
+        select_proxy(port, secret, group, "Node Fast")
+    initial_bench = selection(port, secret, "mi-guard-bench")
+    run_guard(guard, "validate", "-c", str(config))
+    control = ("control", "-c", str(config), "-g", "Mirror", "--mode")
+    run_guard_failure(guard, *control, "pin", "--for", "1h", "--expected", "Node Slow")
+    pinned = json.loads(run_guard(guard, *control, "pin", "--for", "1h", "--expected", "Node Fast"))
+    assert pinned["node"] == "Node Fast" and pinned["mode"] == "pin"
+    run_guard(guard, *control, "pause")
+    snapshot = json.loads(run_guard(guard, "history", "-c", str(config)))
+    assert snapshot["groups"][0]["control"]["mode"] == "pause"
+    assert snapshot["groups"][0]["followGroup"] == "Managed"
+    assert selection(port, secret, "Mirror") == selection(port, secret, "Managed") == "Node Fast"
+    run_guard(guard, *control, "resume")
+    output = run_guard(guard, "bench", "-c", str(config), "-g", "Mirror", "--apply")
+    assert "Node Fast" in output and "Node Slow" in output
+    assert selection(port, secret, "Mirror") == selection(port, secret, "Managed") == "Node Slow"
+    assert selection(port, secret, "mi-guard-bench") == initial_bench
+    snapshot = json.loads(run_guard(guard, "history", "-c", str(config)))
+    assert {row["node"] for row in snapshot["samples"]} >= {"Node Fast", "Node Slow"}
+    decision = snapshot["decisions"][0]
+    assert any(c["node"] == "Node Fast" and c.get("validation") == "probeOnly" for c in decision["candidates"])
+    return {"primary": "Mirror", "follower": "Managed", "choice": "Node Slow"}
+
+
 def check_map_actions(guard: Path, config: Path, port: int, secret: str) -> dict:
     def request(op, group="Chain", *, node=None, token=None, failure=False, source=config):
         args = [str(guard), "map-action", "-c", str(source), "-g", group, "--op", op]
@@ -1732,10 +1770,12 @@ def exercise(core: Path, guard: Path) -> None:
                         bench_streams=4, bench_bytes_per_stream=65536,
                     )
                     action_result = check_map_actions(guard, action_config, controller_port, secret)
+                    primary_result = check_primary_controls(guard, action_config, controller_port, secret)
                     print(
                         json.dumps(
                             {
                                 "result": "PASS",
+                                "selector_first": primary_result,
                                 "core_version": core_version,
                                 "initial": initial,
                                 "final": final,

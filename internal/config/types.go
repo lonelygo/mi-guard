@@ -12,15 +12,30 @@ const (
 	GroupModeSelector = "selector"
 )
 
+type LongConnection struct {
+	Interval     time.Duration `yaml:"interval"`
+	Idle         time.Duration `yaml:"idle"`
+	Timeout      time.Duration `yaml:"timeout"`
+	PingInterval time.Duration `yaml:"ping_interval"`
+	Targets      []string      `yaml:"targets"`
+}
+
+type AppWatch struct {
+	Enabled bool   `yaml:"enabled"`
+	LogPath string `yaml:"log_path"`
+}
+
 type Config struct {
-	Mihomo        Core          `yaml:"mihomo"`
-	Schedule      Schedule      `yaml:"schedule"`
-	Speed         Speed         `yaml:"speedtest"`
-	Selection     Selection     `yaml:"selection"`
-	History       History       `yaml:"history"`
-	FlightMap     FlightMap     `yaml:"flight_map"`
-	Notifications Notifications `yaml:"notifications"`
-	Groups        []Group       `yaml:"groups"`
+	LongConnection LongConnection `yaml:"long_connection"`
+	AppWatch       AppWatch       `yaml:"app_watch"`
+	Mihomo         Core           `yaml:"mihomo"`
+	Schedule       Schedule       `yaml:"schedule"`
+	Speed          Speed          `yaml:"speedtest"`
+	Selection      Selection      `yaml:"selection"`
+	History        History        `yaml:"history"`
+	FlightMap      FlightMap      `yaml:"flight_map"`
+	Notifications  Notifications  `yaml:"notifications"`
+	Groups         []Group        `yaml:"groups"`
 }
 type Core struct {
 	Controller      string `yaml:"controller"`
@@ -70,6 +85,8 @@ func (s Speed) ReservationLimit() int64 {
 }
 
 type Selection struct {
+	ManualBandwidthPct   float64           `yaml:"manual_bandwidth_pct"`
+	ManualLatencyPct     float64           `yaml:"manual_latency_pct"`
 	SevereDropPct        float64           `yaml:"severe_drop_pct"`
 	NearBestPct          float64           `yaml:"near_best_pct"`
 	LatencyOutlierFactor float64           `yaml:"latency_outlier_factor"`
@@ -83,6 +100,9 @@ type Selection struct {
 // LinkedSelector resolves the configured direct peer, including independent
 // selectors that used to follow the front.
 func (s Selection) LinkedSelector(g Group) string {
+	if g.Follow != "" {
+		return g.Follow
+	}
 	name := s.FollowGroups[g.Name]
 	if name == "" && g.Mode != GroupModeSelector {
 		name = g.Direct
@@ -92,6 +112,9 @@ func (s Selection) LinkedSelector(g Group) string {
 
 // Follower returns the selector to mirror after a verified primary change.
 func (s Selection) Follower(g Group) string {
+	if g.Follow != "" {
+		return g.Follow
+	}
 	if !s.SyncDirect {
 		return ""
 	}
@@ -124,6 +147,7 @@ type Notifications struct {
 	Helper     string `yaml:"helper"`
 }
 type Group struct {
+	Follow        string  `yaml:"follow_group"`
 	Name          string  `yaml:"name"`
 	Mode          string  `yaml:"mode"`
 	Chain         string  `yaml:"chain"`

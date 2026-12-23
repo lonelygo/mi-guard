@@ -4,6 +4,7 @@ import (
 	"time"
 
 	"github.com/lonelygo/mi-guard/internal/config"
+	"github.com/lonelygo/mi-guard/internal/guard"
 	"github.com/lonelygo/mi-guard/internal/history"
 	"github.com/lonelygo/mi-guard/internal/probe"
 )
@@ -129,6 +130,23 @@ func dashboardMonitor(cfg config.Config, store *history.Store, past history.Snap
 			sweep.Next = past.LastSweep.Add(cfg.Schedule.FullInterval)
 		}
 		add(sweep, cfg.Speed.SweepBytes, 5*time.Minute)
+		if cfg.LongConnection.Interval > 0 {
+			test := job("stability", "")
+			if !test.At.IsZero() && running && test.State != "running" && test.State != "interrupted" {
+				test.Next = test.At.Add(cfg.LongConnection.Interval)
+			}
+			add(test, guard.IdleGrant, cfg.LongConnection.Idle+5*time.Minute)
+		}
+	}
+	if cfg.AppWatch.Enabled {
+		app := history.JobStatus{Kind: "appWatch", Group: "Antigravity", State: "waiting"}
+		if old, ok := jobs[app.Key()]; ok && !old.At.Before(started) {
+			app = old
+		}
+		if running && !app.At.IsZero() && now.Sub(app.At) > 2*time.Minute {
+			app.State = "interrupted"
+		}
+		add(app, 0, 0)
 	}
 	return result
 }

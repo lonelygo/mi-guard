@@ -1,0 +1,54 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/lonelygo/mi-guard/internal/history"
+)
+
+func TestOfflineSelectorControlsAndStability(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	path := filepath.Join(dir, "guard.yaml")
+	if err := os.WriteFile(path, []byte("mihomo: {config_path: missing.yaml}\nhistory: {file: ledger.json}\ngroups: [{name: Main, mode: selector, exclude_regex: ^T, follow_group: Aux}]\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var b bytes.Buffer
+	if err := writeStability(ctx, &b, path, stabilityOptions{days: 7}); err != nil || len(bytes.TrimSpace(b.Bytes())) == 0 {
+		t.Fatal(err, b.String())
+	}
+	for _, o := range []controlOptions{{mode: "pause", group: "Unknown"}, {mode: "pin", group: "Main", ttl: 25 * time.Hour}, {mode: "resume", group: "Main", allowHard: true}} {
+		if err := writeControl(ctx, &b, path, o); err == nil {
+			t.Fatalf("accepted %+v", o)
+		}
+	}
+	b.Reset()
+	if err := writeControl(ctx, &b, path, controlOptions{mode: "pause", group: "Main"}); err != nil {
+		t.Fatal(err)
+	}
+	b.Reset()
+	if err := writeDashboardHistory(&b, path); err != nil {
+		t.Fatal(err)
+	}
+	var v DashboardSnapshot
+	if err := json.Unmarshal(b.Bytes(), &v); err != nil {
+		t.Fatal(err)
+	}
+	g := v.Groups[0]
+	if g.Control == nil || g.Control.Mode != "pause" || g.FollowGroup != "Aux" || g.Exclude != "^T" || g.ManualBandwidthPct != 50 || g.ManualLatencyPct != 150 {
+		t.Fatal(g)
+	}
+	if err := writeControl(ctx, &b, path, controlOptions{mode: "resume", group: "Main"}); err != nil {
+		t.Fatal(err)
+	}
+	c, err := history.New(filepath.Join(dir, "ledger.json"), 20, 1).Control("Main")
+	if err != nil || c.Mode != "" {
+		t.Fatal(c, err)
+	}
+}

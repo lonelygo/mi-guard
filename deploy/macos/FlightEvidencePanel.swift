@@ -466,6 +466,8 @@ private enum FlightEvidenceFormat {
         case "hardFailure": return "链路故障恢复 (hardFailure)"
         case "countryRecovery": return "Google 地区异常恢复 (countryRecovery)"
         case "slowConfirmation": return "持续降速确认 (slowConfirmation)"
+        case "manualTolerance": return "手选超出容差 (manualTolerance)"
+        case "probeOnlyRecovery": return "原节点仅探测"
         case "scheduledSweep": return "定时完整扫描 (scheduledSweep)"
         case "activeCheck": return "活跃检查 (activeCheck)"
         case "daemon": return "守护进程 (daemon)"

@@ -198,6 +198,12 @@ func (d *daemonRuntime) checkCurrentCountry(ctx context.Context, group config.Gr
 			fmt.Sprintf("当前前置 %s，整条链的 Google 条款地区为 %s，预期 %s。", safeDecisionLabel(node), google.Country, group.GoogleCountry), "", false)
 		return
 	}
+	if reason, err := d.runner.automaticBlock(group.Name, node, "countryRecovery"); err != nil || reason != "" {
+		if w.failures == 2 {
+			r.countryAlert(ctx, group, "", "mismatch", google.At, "地区不符，自动切换受保护或保护状态不可用，保留当前线路。", "", false)
+		}
+		return
+	}
 	if d.inCooldown(group.Name) {
 		return
 	}

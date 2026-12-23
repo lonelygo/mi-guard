@@ -1,0 +1,77 @@
+//go:build cgo
+
+package history
+
+import (
+	"context"
+	"errors"
+	"os"
+	"testing"
+	"time"
+)
+
+func TestStabilityRetryAttributionAndRetention(t *testing.T) {
+	ctx := context.Background()
+	s := testStore(t, 2)
+	now := s.now()
+	from := now.Add(-time.Hour)
+	load := func() []StabilityEvent {
+		t.Helper()
+		rows, err := s.Stability(ctx, now.Add(-100*24*time.Hour), now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return rows
+	}
+	if len(load()) != 0 {
+		t.Fatal("unexpected events")
+	}
+	if _, err := os.Stat(s.analyticsPath()); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("read created db")
+	}
+	first := StabilityEvent{Kind: StabilityApp, At: from, End: from.Add(time.Minute), Group: "US", Node: "n1", Attempts: 1, Errors: map[string]int{"eof": 1}}
+	save := func(row StabilityEvent) {
+		t.Helper()
+		if err := s.RecordStability(ctx, row); err != nil {
+			t.Fatal(err)
+		}
+	}
+	save(first)
+	other := first
+	other.Sequence = 1
+	save(other)
+	merged := first
+	merged.Group, merged.Node = "", ""
+	merged.Attempts, merged.Errors = 2, map[string]int{"eof": 1, "reset": 1}
+	merged.End = merged.End.Add(time.Minute)
+	save(merged)
+	save(first)
+	old := first
+	old.At, old.End = now.Add(-ScoreRetention-time.Minute), now.Add(-ScoreRetention)
+	save(old)
+	rows := load()
+	if len(rows) != 2 || rows[1].Node != "" || rows[1].Attempts != 2 || rows[0].Node != "n1" {
+		t.Fatal(rows)
+	}
+	if got, err := s.Stability(ctx, now.Add(-2*time.Hour), from); err != nil || len(got) != 0 {
+		t.Fatal(got, err)
+	}
+	trace := from.Add(-time.Minute)
+	idle := StabilityEvent{Kind: StabilityIdle, At: from, End: from.Add(50 * time.Second), Group: "US", Node: "node", IP: "1.1.1.1", TraceAt: &trace, RequestedMS: 75000, IdleMS: 50000, Target: "example.org", Outcome: "closed"}
+	save(idle)
+	if len(load()) != 3 {
+		t.Fatal(load())
+	}
+	for _, bad := range []func(*StabilityEvent){
+		func(x *StabilityEvent) { x.Target = "user:secret@example.org" },
+		func(x *StabilityEvent) { x.Outcome = "sensitive payload" },
+		func(x *StabilityEvent) { x.TraceAt = nil },
+		func(x *StabilityEvent) { x.Errors = map[string]int{"secret": 1} },
+	} {
+		row := idle
+		bad(&row)
+		if err := s.RecordStability(ctx, row); err == nil {
+			t.Fatal("unvalidated event stored")
+		}
+	}
+}

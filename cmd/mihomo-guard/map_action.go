@@ -13,7 +13,6 @@ import (
 	"log/slog"
 	"math"
 	"os"
-	"regexp"
 	"slices"
 	"strings"
 
@@ -363,10 +362,6 @@ func prepareMapAction(ctx context.Context, path, query string) (preparedMapActio
 		if candidateErr != nil {
 			basePlan.MeasurementNotice = "group has no physical members available through the dedicated benchmark selector"
 		} else {
-			if managed.Exclude != "" {
-				exclude := regexp.MustCompile(managed.Exclude)
-				nodes = slices.DeleteFunc(nodes, exclude.MatchString)
-			}
 			slices.Sort(nodes)
 			basePlan.Nodes = nodes
 			if len(nodes) == 0 {

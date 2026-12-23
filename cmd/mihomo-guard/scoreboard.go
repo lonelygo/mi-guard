@@ -114,6 +114,10 @@ func writeScoreboard(ctx context.Context, w io.Writer, path string, o scoreOptio
 	if err != nil {
 		warnings = append(warnings, "未能补充旧版选线决策。")
 	}
+	in.Stability, err = store.Stability(ctx, in.From, in.Until)
+	if err != nil {
+		warnings = append(warnings, "未能读取长连接与应用异常记录。")
+	}
 	board := scoreboard.Build(in)
 	board.Warnings = warnings
 	if o.csv {
@@ -133,7 +137,7 @@ func scoreCSV(w io.Writer, b scoreboard.Board) error {
 	out := csv.NewWriter(w)
 	if err := out.Write([]string{"起始时间", "截至时间", "策略组", "路径", "目标地区", "节点", "最近观测", "本次 IP",
 		"CF", "Google", "未确认原因", "符合率", "符合", "不符", "未确认", "有效天数", "CF 与 Google 不同", "配对次数",
-		"心跳失败", "心跳次数", "完整扫描成功", "完整扫描总数", "中位 Mbps", "中位延迟 ms", "最近 Trace IP", "Trace 时间", "时段内关联 IP"}); err != nil {
+		"心跳失败", "心跳次数", "完整扫描成功", "完整扫描总数", "中位 Mbps", "中位延迟 ms", "最近 Trace IP", "Trace 时间", "时段内关联 IP", "仅探测", "静默通过", "静默断开", "保活通过", "保活断开", "未判定", "应用异常事件", "失败尝试"}); err != nil {
 		return err
 	}
 	for _, g := range b.Groups {
@@ -160,6 +164,11 @@ func scoreCSV(w io.Writer, b scoreboard.Board) error {
 				strconv.Itoa(r.Different), strconv.Itoa(r.Compared), strconv.FormatInt(r.PulseFailures, 10), strconv.FormatInt(r.Pulses, 10),
 				strconv.Itoa(r.Sweeps - r.SweepFailures), strconv.Itoa(r.Sweeps), value(r.Mbps), value(r.DelayMS),
 				latestIP, traceDate, strings.Join(r.Related, " | ")}
+			var st scoreboard.Stability
+			if r.Stability != nil {
+				st = *r.Stability
+			}
+			fields = append(fields, strconv.FormatBool(r.ProbeOnly), strconv.Itoa(st.IdleOK), strconv.Itoa(st.IdleLost), strconv.Itoa(st.PingOK), strconv.Itoa(st.PingLost), strconv.Itoa(st.Inconclusive), strconv.Itoa(st.Incidents), strconv.Itoa(st.Attempts))
 			for i, v := range fields {
 				fields[i] = safeCell(v)
 			}

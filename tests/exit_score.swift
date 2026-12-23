@@ -3,6 +3,11 @@ import Foundation
 @main
 struct ExitScoreTests {
     static func main() throws {
+        let raw = Data(#"{"idleOK":1,"idleLost":1,"pingOK":1,"pingLost":0,"inconclusive":2,"incidents":1,"attempts":5,"recent":[{"at":"2026-12-23T12:00:00Z","kind":"idle","requestedMs":75000,"idleMs":50123,"target":"example.org","outcome":"closed"},{"at":"2026-12-23T11:30:00Z","kind":"antigravity","attempts":5,"errors":{"eof":4,"timeout":1}}]}"#.utf8)
+        let stability = try DashboardSnapshot.decoder.decode(ScoreStability.self, from: raw)
+        precondition(stability.hasFailure && stability.recent[0].summary.contains("50.12"))
+        precondition(stability.recent[1].summary.contains("EOF × 4"))
+        precondition(stability.compact.contains("1/2"))
         try testExports()
         try testCLI(CommandLine.arguments[1])
         print("exit score tests passed")

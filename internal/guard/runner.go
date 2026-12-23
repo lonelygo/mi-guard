@@ -60,16 +60,22 @@ func physical(p model.Proxy) bool { return p.Physical() }
 // Candidates returns controller names after provider overrides. Only direct
 // physical members can be applied to a managed production selector.
 func (r *Runner) Candidates(ctx context.Context, group string) ([]string, error) {
-	return r.candidates(ctx, group, false, false)
+	return r.candidates(ctx, group, false, false, false)
+}
+
+// ProbeCandidates includes observation-only leaves, even when every node is
+// excluded from automatic selection. It does not relax isolation or membership.
+func (r *Runner) ProbeCandidates(ctx context.Context, group string) ([]string, error) {
+	return r.candidates(ctx, group, false, false, true)
 }
 
 // BenchCandidates expands unmanaged groups for read-only scans. Only direct
 // members may influence a manual selector's --apply ranking.
 func (r *Runner) BenchCandidates(ctx context.Context, target BenchTarget, apply bool) ([]string, error) {
-	return r.candidates(ctx, target.Group.Name, true, apply)
+	return r.candidates(ctx, target.Group.Name, true, apply, !apply || target.Type == "Selector")
 }
 
-func (r *Runner) candidates(ctx context.Context, group string, benchScan, apply bool) ([]string, error) {
+func (r *Runner) candidates(ctx context.Context, group string, benchScan, apply, probeOnly bool) ([]string, error) {
 	all, err := r.Core.Inventory(ctx)
 	if err != nil {
 		return nil, err
@@ -98,7 +104,7 @@ func (r *Runner) candidates(ctx context.Context, group string, benchScan, apply 
 		allowed[name] = true
 	}
 	var exclude *regexp.Regexp
-	if managed && g.Exclude != "" {
+	if !probeOnly && managed && g.Exclude != "" {
 		exclude = regexp.MustCompile(g.Exclude)
 	}
 	// GLOBAL can list the dedicated selector even when no production route
@@ -117,7 +123,7 @@ func (r *Runner) candidates(ctx context.Context, group string, benchScan, apply 
 			return
 		}
 		if physical(p) {
-			if allowed[name] && (exclude == nil || !exclude.MatchString(name)) {
+			if allowed[name] && (!managed || p.Dialer == "") && (exclude == nil || !exclude.MatchString(name)) {
 				names = append(names, name)
 			}
 		} else if !directOnly {

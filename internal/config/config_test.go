@@ -169,14 +169,14 @@ func TestDefaultReferenceUsesPublicPlaceholders(t *testing.T) {
 		t.Fatalf("default paths = %q, %q", c.Mihomo.ConfigPath, c.Mihomo.StableBinary)
 	}
 	want := []Group{
-		{Name: "primary-group-1", Chain: "dialer-proxy-1", Direct: "direct-group-1"},
-		{Name: "primary-group-2", Chain: "dialer-proxy-2", Direct: "direct-group-2"},
+		{Name: "direct-group-1", Mode: GroupModeSelector},
+		{Name: "direct-group-2", Mode: GroupModeSelector},
 	}
 	if len(c.Groups) != len(want) {
 		t.Fatalf("default groups = %+v", c.Groups)
 	}
 	for i := range want {
-		if c.Groups[i].Name != want[i].Name || c.Groups[i].Chain != want[i].Chain || c.Groups[i].Direct != want[i].Direct {
+		if c.Groups[i] != want[i] {
 			t.Fatalf("default group %d = %+v, want names %+v", i, c.Groups[i], want[i])
 		}
 	}
@@ -188,8 +188,12 @@ func TestDefaultReferenceUsesPublicPlaceholders(t *testing.T) {
 	if err := overlay.CheckBench(c.Mihomo); err != nil {
 		t.Fatalf("shipped overlay does not match default bench wiring: %v", err)
 	}
+	var legacy Config
+	if err := yaml.UnmarshalStrict(referenceIncludingLegacy(t), &legacy); err != nil {
+		t.Fatal(err)
+	}
 	geoListeners := 0
-	for _, g := range c.Groups {
+	for _, g := range legacy.Groups {
 		if g.GeoProxy == "" {
 			continue
 		}
@@ -322,6 +326,17 @@ listeners:
 	}
 }
 
+// Legacy chain wiring is documented as a commented alternative. Parse it
+// as real YAML as well, without making new installations depend on WARP.
+func referenceIncludingLegacy(t *testing.T) []byte {
+	t.Helper()
+	a, b, ok := strings.Cut(string(example), "  # - name: primary-group-1")
+	if !ok {
+		t.Fatal("missing legacy chain example")
+	}
+	return []byte(a + "  - name: primary-group-1" + strings.ReplaceAll(b, "\n  #   ", "\n    "))
+}
+
 // Every accepted YAML field should appear in the reference, including options
 // with zero defaults. One group may document fields omitted by another group.
 func TestDefaultReferenceListsEveryOption(t *testing.T) {
@@ -353,7 +368,7 @@ func TestDefaultReferenceListsEveryOption(t *testing.T) {
 		visit("", root)
 		return found
 	}
-	documented := paths(example)
+	documented := paths(referenceIncludingLegacy(t))
 	for field := range paths(schema) {
 		if !documented[field] {
 			t.Errorf("missing configuration reference entry for %s", strings.TrimPrefix(field, "."))

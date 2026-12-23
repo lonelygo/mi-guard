@@ -132,6 +132,16 @@ struct LedgerSample: Decodable, Hashable, Sendable {
     }
 }
 
+struct SelectorControl: Decodable, Hashable, Sendable {
+    let manualNode, mode, node: String?
+    let until: Date?
+    let allowHardFailure: Bool?
+
+    func isPinned(_ current: String, at now: Date) -> Bool {
+        mode == "pin" && node == current && (until ?? .distantPast) > now
+    }
+}
+
 struct LedgerGroup: Decodable, Hashable, Sendable {
     let name: String
     let chain: String
@@ -150,11 +160,18 @@ struct LedgerGroup: Decodable, Hashable, Sendable {
     var memberGoogle: GoogleRegionObservation? = nil
     var finalGoogle: GoogleRegionObservation? = nil
 
+    var control: SelectorControl? = nil
+    var followGroup: String? = nil
+    var excludeRegex: String? = nil
+    var probeOnly: Bool? = nil
+    var manualBandwidthPct: Double? = nil
+    var manualLatencyPct: Double? = nil
+
     var effectiveRole: LedgerGroupRole { role ?? (configured ? .managed : .observed) }
     var canProbeExit: Bool { effectiveRole == .managed || effectiveRole == .follower }
     var managedRouteLabel: String {
         if !chain.isEmpty { return "前置组 · " + chain }
-        return expectedCountry == nil ? "手动策略组" : "独立直出组"
+        return followGroup.map { "主组 → " + $0 } ?? "独立直出组"
     }
 }
 
@@ -180,6 +197,8 @@ struct DashboardMonitor: Decodable, Sendable {
             case "heartbeat": return "心跳"
             case "quick": return "快筛"
             case "sweep": return "完整扫描"
+            case "stability": return "长连接"
+            case "appWatch": return "日志观测"
             case "google": return chain == nil ? "Google 直出" : "Google 链尾"
             default: return kind
             }
@@ -199,7 +218,9 @@ struct DashboardMonitor: Decodable, Sendable {
             case "route": return "路径未确认"
             case "history": return "账本不可用"
             case "candidates": return "候选不可用"
-            case "interrupted": return "扫描中断"
+            case "interrupted": return kind == "appWatch" ? "观测中断" : "扫描中断"
+            case "logMissing": return "等待日志文件"
+            case "logError": return "无法读取日志"
             case "network": return "网络异常"
             case "format": return "解析失败"
             case "http": return "请求失败"
@@ -210,7 +231,7 @@ struct DashboardMonitor: Decodable, Sendable {
             }
         }
         var needsAttention: Bool {
-            overdue == true || (shortfall ?? 0) > 0 || !["ok", "running", "waiting"].contains(state)
+            overdue == true || (shortfall ?? 0) > 0 || !["ok", "running", "waiting", "logMissing"].contains(state)
         }
     }
 

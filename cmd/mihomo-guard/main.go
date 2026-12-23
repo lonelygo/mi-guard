@@ -35,6 +35,9 @@ const usage = `mihomo-guard <command> [-c guard.yaml]
   -h, --help     Show this help (use <command> --help for its options)
 
   init          Write a new guard configuration
+  validate      Validate guard and local Mihomo wiring offline, without contacting the controller
+  control       Pin, pause or resume automatic selection for one managed group
+  stability     Read connection stability events, or --probe -g GROUP via the isolated selector
   check         Verify wiring and show live availability, current member, latency, bandwidth and tenure
   status        Show current groups and accounted usage (--probe for fresh checks)
   history       Print recorded usage, samples, selections and decisions (--decision ID for one event)
@@ -167,6 +170,8 @@ func run(ctx context.Context, args []string) error {
 	var exits egressOptions
 	var atlas exitMapOptions
 	var scores scoreOptions
+	var controls controlOptions
+	var stability stabilityOptions
 	var mapRange, mapGroup string
 	var mapAction mapActionOptions
 	switch cmd {
@@ -181,6 +186,20 @@ func run(ctx context.Context, args []string) error {
 		fs.Var(&opt.nodes, "node", "exact node name (repeatable)")
 		fs.Var(&opt.sources, "source", "local or HTTP(S) provider YAML (repeatable)")
 		fs.BoolVar(&opt.apply, "apply", false, "select or keep the best eligible member; automatic groups are measured only")
+	case "control":
+		fs.StringVar(&controls.group, "g", "", "exact primary selector name")
+		fs.StringVar(&controls.group, "group", "", "exact primary selector name")
+		fs.StringVar(&controls.mode, "mode", "", "pin, pause or resume")
+		fs.DurationVar(&controls.ttl, "for", 0, "pin duration, for example 15m or 1h (1s to 24h)")
+		fs.StringVar(&controls.expected, "expected", "", "only pin if the current node still matches this exact name")
+		fs.BoolVar(&controls.allowHard, "allow-hard-failure", false, "allow failover after repeated heartbeat failures while pinned")
+	case "stability":
+		fs.StringVar(&stability.group, "g", "", "exact primary selector name")
+		fs.StringVar(&stability.group, "group", "", "exact primary selector name")
+		fs.StringVar(&stability.node, "node", "", "one exact direct member, including observation-only nodes")
+		fs.IntVar(&stability.days, "days", 7, "history window in days, 1 to 93")
+		fs.BoolVar(&stability.probe, "probe", false, "test via the isolated selector (uses quota, no production change)")
+		fs.DurationVar(&stability.ping, "ping-interval", 0, "override periodic HTTP/2 PING interval for this test (0 for silent)")
 	case "status":
 		fs.BoolVar(&live, "probe", false, "also probe managed live-path liveness and configured geography")
 	case "flights":
@@ -214,7 +233,7 @@ func run(ctx context.Context, args []string) error {
 		fs.StringVar(&mapAction.group, "group", "", "exact live selector or configured chain alias")
 		fs.StringVar(&mapAction.node, "node", "", "exact physical node (required for quick and select; optional for bench)")
 		fs.StringVar(&mapAction.token, "token", "", "preview token returned by --op plan")
-	case "init", "check", "daemon", "notify-setup":
+	case "init", "check", "validate", "daemon", "notify-setup":
 	default:
 		return fmt.Errorf("unknown command %q\n%s", cmd, usage)
 	}
@@ -235,6 +254,17 @@ func run(ctx context.Context, args []string) error {
 		}
 		fmt.Println(path)
 		return nil
+	}
+	if cmd == "control" {
+		return writeControl(ctx, os.Stdout, path, controls)
+	}
+	if cmd == "stability" {
+		fs.Visit(func(f *flag.Flag) {
+			if f.Name == "ping-interval" {
+				stability.pingSet = true
+			}
+		})
+		return writeStability(ctx, os.Stdout, path, stability)
 	}
 	if cmd == "history" {
 		return writeDashboardHistoryForDecision(os.Stdout, path, decisionID)
@@ -262,6 +292,23 @@ func run(ctx context.Context, args []string) error {
 		if err := opt.configureDownloads(&c.Speed, fs); err != nil {
 			return err
 		}
+	}
+	if cmd == "validate" {
+		if len(c.Groups) == 0 {
+			return errors.New("no managed groups configured")
+		}
+		f, err := config.ReadCoreFile(c.Mihomo.ConfigPath)
+		if err != nil {
+			return err
+		}
+		if err = f.CheckBench(c.Mihomo); err != nil {
+			return err
+		}
+		if err = f.CheckManaged(c.Groups); err != nil {
+			return err
+		}
+		fmt.Printf("OK · %d 个纳管主组，已离线核对配置与监听映射\n", len(c.Groups))
+		return nil
 	}
 	if cmd == "notify-setup" {
 		return notify.Authorize(ctx, c.Notifications.Helper)
@@ -356,7 +403,11 @@ func status(ctx context.Context, r *guard.Runner, live bool) error {
 	}
 	fmt.Printf("Mihomo %s | budget %d / %d bytes (%s) | %d bandwidth samples\n", v, s.UsedBytes, r.Cfg.Speed.MonthlyBytes, policy, len(s.Samples))
 	out := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(out, "GROUP\tCURRENT\tMEMBERS\tPROBE")
+	controls, err := r.Store.Controls()
+	if err != nil {
+		return err
+	}
+	fmt.Fprintln(out, "GROUP\tCURRENT\tMEMBERS\tPROBE\tSELECTION")
 	for _, g := range r.Cfg.Groups {
 		direct := r.Cfg.Selection.LinkedSelector(g)
 		if r.Cfg.Selection.GoogleCountry[direct] != "" {
@@ -368,7 +419,7 @@ func status(ctx context.Context, r *guard.Runner, live bool) error {
 			}
 			p, ok := all[name]
 			if !ok {
-				fmt.Fprintf(out, "%s\t(missing)\t0\t-\n", name)
+				fmt.Fprintf(out, "%s\t(missing)\t0\t-\t-\n", name)
 				continue
 			}
 			label := "-"
@@ -378,7 +429,29 @@ func status(ctx context.Context, r *guard.Runner, live bool) error {
 					label += " (Google " + g.GoogleCountry + ")"
 				}
 			}
-			fmt.Fprintf(out, "%s\t%s\t%d\t%s\n", name, p.Now, len(p.All), label)
+			selection := "linked"
+			if name == g.Name {
+				selection = "auto"
+				c := controls[name]
+				switch {
+				case c.Mode == "pause":
+					selection = "paused"
+				case c.Mode == "pin" && c.Node == p.Now:
+					selection = "fixed until " + c.Until.Local().Format("01-02 15:04:05")
+					if c.AllowHardFailure {
+						selection += " (outage recovery)"
+					}
+				case c.ManualNode != "" && c.ManualNode == p.Now:
+					selection = fmt.Sprintf("manual (%.0f%% / %.0f%%)", r.Cfg.Selection.ManualBandwidthPct, r.Cfg.Selection.ManualLatencyPct)
+				}
+				if g.Excluded(p.Now) {
+					selection += " (probe only)"
+				}
+				if follow := r.Cfg.Selection.Follower(g); follow != "" {
+					selection += " → " + displayText(follow)
+				}
+			}
+			fmt.Fprintf(out, "%s\t%s\t%d\t%s\t%s\n", name, p.Now, len(p.All), label, selection)
 		}
 	}
 	if err := out.Flush(); err != nil {
@@ -442,7 +515,7 @@ func checkManagedGroup(ctx context.Context, r *guard.Runner, g config.Group) ([]
 			return nil, fmt.Errorf("cannot verify live geo listener %s for %s: %w", g.GeoProxy, model.QuoteName(target), err)
 		}
 	}
-	return r.Candidates(ctx, g.Name)
+	return r.ProbeCandidates(ctx, g.Name)
 }
 
 func bench(ctx context.Context, r *guard.Runner, wiring *config.CoreFile, o benchOptions, progress *benchProgress) error {
@@ -567,7 +640,11 @@ func bench(ctx context.Context, r *guard.Runner, wiring *config.CoreFile, o benc
 			if followed[name] {
 				continue
 			}
-			ranked := policy.Rank(target.Current, target.LatencyGate.Filter(target.Evidence), past.Samples, r.Cfg.Selection.NearBestPct)
+			eligible := target.LatencyGate.Filter(target.Evidence)
+			if target.Group.Exclude != "" {
+				eligible = slices.DeleteFunc(slices.Clone(eligible), func(s model.Sample) bool { return target.Group.Excluded(s.Node) })
+			}
+			ranked := policy.Rank(target.Current, eligible, past.Samples, r.Cfg.Selection.NearBestPct)
 			target.History = past.Samples
 			outcomes, err := r.ApplyBenchTarget(ctx, target, ranked)
 			for i, outcome := range outcomes {

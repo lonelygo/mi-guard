@@ -7,6 +7,7 @@ struct ExitScoreView: View {
     let source: ExitProbeSource
     @ScoreState private var groupID = ""
     @ScoreState private var survey: ExitScoreGroup?
+    @ScoreState private var pendingPing: Int?
     @ScoreState private var showHelp = false
 
     private var group: ExitScoreGroup? {
@@ -28,6 +29,9 @@ struct ExitScoreView: View {
                 if let report = controller.report {
                     Text(verbatim: report).font(.callout).flightSecondaryText()
                 }
+                if group.path != "final" && board.idleSeconds != nil {
+                    connectionStatus(board)
+                }
                 ExitScoreContent(board: board, group: group, busy: controller.loading || controller.errorText != nil)
                     .id(group.id)
             } else {
@@ -43,7 +47,14 @@ struct ExitScoreView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .onAppear { controller.open(source) }
         .alert(item: $survey) { group in
-            Alert(title: Text("补测「\(group.name)」的出口地区？"),
+            if let ping = pendingPing, let board = controller.board {
+                let mode = ping == 0 ? "保持静默" : "每 \(ping) 秒发一次 HTTP/2 PING"
+                return Alert(title: Text("测试「\(group.name)」的长连接？"),
+                             message: Text("每个可隔离探测的节点将连接 \(board.targetCount ?? 1) 个目标，\(mode)，持续 \(board.idleSeconds ?? 75) 秒。每条连接最多预留 128 KiB，按实际用量结算。结果仅供诊断。"),
+                             primaryButton: .default(Text("开始测试")) { controller.testStability(group, ping: ping) },
+                             secondaryButton: .cancel(Text("取消")))
+            }
+            return Alert(title: Text("补测「\(group.name)」的出口地区？"),
                   message: Text("将逐个检查可隔离探测的直出节点，分别请求 Trace 和 Google 条款。每次 Google 查询最多预留约 1 MiB，按实际读取量结算。不会切换生产节点，也不会改写 Nikki。"),
                   primaryButton: .default(Text("开始补测")) { controller.survey(group) },
                   secondaryButton: .cancel(Text("取消")))
@@ -67,11 +78,24 @@ struct ExitScoreView: View {
             Spacer()
             if controller.loading { ProgressView().controlSize(.small) }
             if controller.surveying {
-                Button("停止补测") { controller.cancelSurvey() }
+                Button(controller.testing ? "停止测试" : "停止补测") { controller.cancelSurvey() }
             } else if let group, group.canSurvey {
-                Button { survey = group } label: { Label("补测本组", systemImage: "globe") }
+                Button { pendingPing = nil; survey = group } label: { Label("补测本组", systemImage: "globe") }
                     .disabled(controller.loading || controller.errorText != nil)
                     .help("只检查直出地区，不下载测速文件，不切换节点")
+            }
+            if !controller.surveying, let group, group.path != "final", let seconds = controller.board?.idleSeconds {
+                Menu {
+                    Button("静默 \(seconds) 秒") { pendingPing = 0; survey = group }
+                    if seconds > 1 {
+                        let ping = min(20, max(1, seconds / 3))
+                        Button("保活对照 · 每 \(ping) 秒 PING") { pendingPing = ping; survey = group }
+                    }
+                } label: {
+                    Label("长连接", systemImage: "waveform.path.ecg")
+                }
+                .fixedSize().disabled(!group.live || controller.loading || controller.errorText != nil)
+                .help("使用隔离测速组，检查整组节点，包括仅探测的成员")
             }
             Button { controller.refresh() } label: { Label("刷新", systemImage: "arrow.clockwise") }
                 .disabled(controller.loading).help("重新读取历史和内核组清单，不探测出口")
@@ -94,6 +118,22 @@ struct ExitScoreView: View {
         .disabled(controller.surveying)
     }
 
+    private func connectionStatus(_ board: ExitScoreBoard) -> some View {
+        HStack(spacing: 10) {
+            let interval = board.intervalSeconds ?? 0
+            let cadence = interval % 3600 == 0 ? "\(interval / 3600) 小时" : DashboardFormat.duration(Double(interval))
+            Label(interval == 0 ? "长连接 · 仅手动" : "长连接 · 每 " + cadence,
+                  systemImage: "waveform.path.ecg")
+            Text(board.appWatch == true ? "Antigravity 观测已配置" : "Antigravity 观测关闭")
+            if let s = board.unattributed {
+                Spacer(minLength: 0)
+                Text("全局未归属 \(s.incidents) 次")
+                    .help("采样不全或路径不唯一，未计入节点。共 \(s.attempts) 次失败尝试。")
+            }
+        }
+        .font(.caption).flightSecondaryText().lineLimit(1)
+    }
+
     private var helpText: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("怎样读这张表").font(.headline)
@@ -101,6 +141,8 @@ struct ExitScoreView: View {
             Text("地址来自 Trace，Google 只提供匿名条款地区。两个请求分别验证路径。地区结果不能证明账号或特定服务可用。")
             Text("近期出口按当前成员在过去 24 小时内最后测得的 IP 去重。已过期和历史成员不计入。综合顺序优先列出最近符合且本期无错区的节点，再按有结果的天数和带宽排列。")
             Text("心跳按 15 分钟汇总，起点处不足一格的记录略去。带宽和延迟取同测法完整扫描中位数，链路最终出口不借用前置测速。")
+            Text("静默测试只在起止发送 HTTP/2 PING，保活对照会周期发送。应用异常按重试组计数，缺少成功请求总数，不能推算失败率。长连接诊断不参与自动选线。")
+            Text("事件旁的 IP 取自事件前 30 分钟内同组同节点的直出 Trace，仅供关联排查。")
             Text("旧版仅保留最后的出口快照和部分决策。无地址的 Google 记录只计入节点，无法追溯当时的 IP。")
             Text("勾选直出节点可复制 Mihomo 的 proxies 名单，粘贴前请核对 Nikki 中的实际节点名。不会写入路由器。")
         }.font(.callout).frame(width: 340, alignment: .leading).padding(18)
@@ -350,6 +392,12 @@ private struct ExitScoreLine: View {
                 }
             }
             .lineLimit(1).monospacedDigit().frame(minHeight: 51).padding(.horizontal, 12)
+            if let s = row.stability, !expanded {
+                Label(s.compact, systemImage: s.hasFailure ? "exclamationmark.circle" : "waveform.path.ecg")
+                    .font(.caption).foregroundColor(s.hasFailure ? .orange : .secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 12).padding(.bottom, 7)
+                    .contentShape(Rectangle()).onTapGesture { expanded = true }
+            }
             if ip && !expanded && !row.related.isEmpty {
                 Text(verbatim: row.related.joined(separator: "   ·   "))
                     .font(.callout).flightSecondaryText().lineLimit(2).frame(maxWidth: .infinity, alignment: .leading)
@@ -379,6 +427,7 @@ private struct ExitScoreLine: View {
                 if let e = row.latest {
                     Text("CF \(e.cf ?? "—") · Google \(e.country)").flightSecondaryText()
                 }
+                if row.probeOnly == true { Text("仅探测").foregroundColor(.orange) }
                 if !ip && group.live && !row.present { Text("历史节点").flightSecondaryText() }
             }.font(.caption)
         }.frame(maxWidth: .infinity, alignment: .leading)
@@ -429,6 +478,7 @@ private struct ScoreEvidence: View {
                 Text(verbatim: (ip ? "关联节点   " : "观测地址   ") + row.related.joined(separator: "  ·  "))
                     .fontWeight(.medium).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
             }
+            if let stats = row.stability { StabilityDetails(stats: stats, isIP: ip) }
             if let bins = row.bins, !bins.isEmpty {
                 ScoreStrip(bins: bins, from: from, until: until)
             }
@@ -477,6 +527,35 @@ private struct ScoreEvidence: View {
         let formatter = DashboardFormat.stamp
         let time = e.traceAt.map { formatter.string(from: $0) } ?? "—"
         return "\(e.node)\nTrace \(time)   \(e.ip ?? "—")   \(e.colo ?? "")\nGoogle \(e.google == nil && e.reason == nil ? "—" : formatter.string(from: e.at))"
+    }
+}
+
+private struct StabilityDetails: View {
+    let stats: ScoreStability
+    let isIP: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(stats.compact).fontWeight(.medium)
+                .foregroundColor(stats.hasFailure ? .orange : DashboardStyle.accent)
+            ForEach(stats.recent.indices, id: \.self) { i in
+                let item = stats.recent[i]
+                HStack(alignment: .firstTextBaseline, spacing: 12) {
+                    Text(stamp(item.at)).monospacedDigit().frame(width: 84, alignment: .leading)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(item.summary).monospacedDigit().fixedSize(horizontal: false, vertical: true)
+                        let detail = [item.transport, item.target, isIP ? item.node : item.ip,
+                                      item.traceAt.map { "Trace " + stamp($0) }].compactMap { $0 }.joined(separator: " · ")
+                        if !detail.isEmpty {
+                            Text(verbatim: detail).font(.caption).flightSecondaryText().textSelection(.enabled)
+                        }
+                    }
+                }
+            }
+            Text("最近 \(stats.recent.count) 条 · IP 来自事前 30 分钟内的同路径观测。")
+                .font(.caption).flightSecondaryText()
+            Divider()
+        }
     }
 }
 

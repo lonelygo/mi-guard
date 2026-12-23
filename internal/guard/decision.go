@@ -99,6 +99,9 @@ func newDecision(target BenchTarget, ranked []model.Sample, bench bool, nearBest
 		if trigger != "hardFailure" {
 			candidate.Validation = target.LatencyGate.Exclusion(sample)
 		}
+		if target.Group.Excluded(sample.Node) {
+			candidate.Validation = "probeOnly"
+		}
 		if !sample.At.IsZero() {
 			observedAt := sample.At.UTC()
 			candidate.ObservedAt = &observedAt
@@ -106,7 +109,11 @@ func newDecision(target BenchTarget, ranked []model.Sample, bench bool, nearBest
 		event.Candidates = append(event.Candidates, candidate)
 	}
 	if trigger != "hardFailure" && len(ranked) > 0 {
-		if threshold, known := policy.PreferredThreshold(target.LatencyGate.Filter(evidence), nearBestPct); known {
+		tier := automaticSamples(target.Group, target.LatencyGate, evidence)
+		if trigger == "manualTolerance" || trigger == "probeOnlyRecovery" {
+			tier = ranked
+		}
+		if threshold, known := policy.PreferredThreshold(tier, nearBestPct); known {
 			event.ThresholdMbps = &threshold
 		}
 	}
@@ -368,7 +375,7 @@ func safeDecisionReason(action, reason string) string {
 		"Google 地区校验未通过", "Google 地区校验通过", "出口地区不符，按宽松策略", "地区探测失败，按宽松策略", "地区结果未确认，按宽松策略",
 		"跟随目标是测速专用组", "跟随组已被其他操作修改", "跟随组当前选择指向测速专用组",
 		"跟随组没有同名的直接成员", "跟随组已选中同一节点",
-		"延迟筛选后",
+		"延迟筛选后", "自动选线已暂停", "已固定当前节点至", "所有候选仅探测", "直出组独立执行",
 	}
 	for _, prefix := range safePrefixes {
 		if strings.HasPrefix(reason, prefix) {
@@ -418,7 +425,7 @@ func (r *Runner) recordDecisionOutcome(ctx context.Context, group config.Group, 
 	for index := range event.Candidates {
 		candidate := &event.Candidates[index]
 		candidate.Selected = action == "kept" && candidate.Node == event.After &&
-			candidate.Validation != policy.LatencyAboveLimit && candidate.Validation != policy.LatencyUnknown
+			candidate.Validation != policy.LatencyAboveLimit && candidate.Validation != policy.LatencyUnknown && candidate.Validation != "probeOnly"
 	}
 	if err := recordDecision(ctx, r.Store, event); err != nil {
 		r.logWarn("record selection decision failed", "group", group.Name, "action", action, "error", err)

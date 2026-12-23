@@ -18,7 +18,8 @@ listeners:
     listen: 127.0.0.1
     port: 17987
     proxy: mi-guard-bench
-  # 仅启用地区校验时合并此项。监听地址、端口与 guard 组的 geo_proxy 对齐。
+  # 可选。普通组的隔离探测无需下面这条监听。仅在需要固定监听时连同相应代理一起配置。
+  # 监听地址、端口与 guard 组的 geo_proxy 对齐。
   # chain 模式绑定链节点 chain，selector 模式绑定手动组 name。
   - name: mi-guard-geo-in
     type: mixed

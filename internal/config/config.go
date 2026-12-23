@@ -10,7 +10,9 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/lonelygo/mi-guard/internal/model"
 	"github.com/lonelygo/mi-guard/share"
@@ -88,7 +90,7 @@ func LoadGuard(path string) (Config, error) {
 		return c, err
 	}
 	helperPath := &c.Notifications.Helper
-	for _, p := range []*string{&c.Mihomo.ConfigPath, &c.Mihomo.StableBinary, &c.History.File, helperPath, &c.FlightMap.CountryDB} {
+	for _, p := range []*string{&c.Mihomo.ConfigPath, &c.Mihomo.StableBinary, &c.History.File, &c.AppWatch.LogPath, helperPath, &c.FlightMap.CountryDB} {
 		if p == &c.FlightMap.CountryDB && *p == "" {
 			continue
 		}
@@ -180,6 +182,9 @@ func (c Config) validate() error {
 	}
 	if s.HeartbeatInterval <= 0 || s.HeartbeatTimeout <= 0 || s.HeartbeatFailures < 1 || s.FullInterval <= 0 || s.ActiveInterval < 0 || s.RecheckDelay <= 0 || s.Cooldown < 0 || s.GeoInterval <= 0 {
 		return errors.New("invalid schedule interval or heartbeat_failures")
+	}
+	if err := c.validateStability(); err != nil {
+		return err
 	}
 	p := c.Selection
 	if math.IsNaN(p.LatencyOutlierFactor) || math.IsInf(p.LatencyOutlierFactor, 0) || p.LatencyOutlierFactor != 0 && p.LatencyOutlierFactor < 1 {
@@ -280,6 +285,66 @@ func (c Config) DownloadProfile(streams int, totalBytes int64) model.DownloadPro
 func (c Config) LatencyProbeKey() string {
 	settings := fmt.Sprintf("%s\x00%d", c.Speed.LivenessURL, c.Schedule.HeartbeatTimeout)
 	return fmt.Sprintf("%x", sha256.Sum256([]byte(settings)))
+}
+
+func (c Config) validateStability() error {
+	if c.AppWatch.Enabled && strings.TrimSpace(c.AppWatch.LogPath) == "" {
+		return errors.New("app_watch.log_path is required when enabled")
+	}
+	p := c.Selection
+	if !pct(p.ManualBandwidthPct) || p.ManualBandwidthPct == 0 || !(p.ManualLatencyPct >= 100 && p.ManualLatencyPct <= 10000) {
+		return errors.New("manual_bandwidth_pct must be in (0,100], manual_latency_pct in [100,10000]")
+	}
+	l := c.LongConnection
+	if l.Interval != 0 && l.Interval < time.Minute || l.Idle < time.Second || l.Idle > 10*time.Minute || l.Timeout < time.Second || l.Timeout > time.Minute || l.PingInterval != 0 && (l.PingInterval < time.Second || l.PingInterval >= l.Idle) || len(l.Targets) == 0 || len(l.Targets) > 8 {
+		return errors.New("long_connection: require 1–8 targets, interval 0 or >=1m, idle 1s–10m, timeout 1s–1m and ping_interval 0 or 1s to less than idle")
+	}
+	seen := map[string]bool{}
+	for _, raw := range l.Targets {
+		u, err := url.Parse(raw)
+		if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.Path != "" && u.Path != "/" || strings.ContainsAny(u.Hostname(), " %\r\n\t") || strings.HasSuffix(u.Host, ":") {
+			return errors.New("long_connection.targets must be HTTPS origins without credentials, parameters or paths")
+		}
+		if port := u.Port(); port != "" {
+			if n, err := strconv.Atoi(port); err != nil || n < 1 || n > 65535 {
+				return errors.New("invalid long_connection target port")
+			}
+		}
+		key := strings.ToLower(strings.TrimSuffix(u.Host, ":443"))
+		if seen[key] {
+			return errors.New("duplicate long_connection target")
+		}
+		seen[key] = true
+	}
+	// A follower is never a second owner, another primary, or a selector used by the probe.
+	roles := map[string]bool{c.Mihomo.TestGroup: true}
+	for _, g := range c.Groups {
+		roles[g.Name] = true
+		roles[g.Direct] = true
+		roles[g.Chain] = true
+	}
+	for a, b := range p.FollowGroups {
+		roles[b] = true
+		roles[a] = true
+	}
+	for _, g := range c.Groups {
+		if g.Follow == "" {
+			continue
+		}
+		if g.Mode != GroupModeSelector || strings.TrimSpace(g.Follow) == "" || roles[g.Follow] || p.GoogleCountry[g.Follow] != "" || p.FollowGroups[g.Name] != "" {
+			return fmt.Errorf("invalid or conflicting follow_group for %s: specify one unowned selector per primary", model.QuoteName(g.Name))
+		}
+		roles[g.Follow] = true
+	}
+	return nil
+}
+
+func (g Group) Excluded(node string) bool {
+	if g.Exclude == "" {
+		return false
+	}
+	match, err := regexp.MatchString(g.Exclude, node)
+	return err != nil || match
 }
 
 func pct(v float64) bool { return v >= 0 && v <= 100 }

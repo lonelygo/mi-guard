@@ -141,6 +141,10 @@ private final class ExitProbeProcess: ExitProbeCancellable {
 @MainActor
 final class ExitInspectorController: ObservableObject {
     @Published private(set) var revision = 0
+    @Published private(set) var controlling: String?
+    @Published private(set) var controlError: (group: String, message: String)?
+    private var controlTask: ExitProbeCancellable?
+    private var controlGeneration = UUID()
     @Published private(set) var inventory: ExitProbeInventory?
     @Published private(set) var inventoryLoading = false
     @Published private(set) var inventoryError: String?
@@ -217,7 +221,45 @@ final class ExitInspectorController: ObservableObject {
         }
     }
 
+    func setControl(_ group: LedgerGroup, source: ExitProbeSource, mode: String,
+                    duration: String? = nil, allowRecovery: Bool = false, completion: @escaping () -> Void) {
+        guard controlling == nil, group.effectiveRole == .managed else { return }
+        var args = ["control", "-g", group.name, "--mode", mode]
+        if let config = source.configURL { args += ["-c", config.path] }
+        if mode == "pin" {
+            guard let duration, !group.node.isEmpty else { return }
+            args += ["--for", duration, "--expected", group.node]
+            if allowRecovery { args.append("--allow-hard-failure") }
+        }
+        let id = UUID()
+        controlGeneration = id
+        controlling = group.name
+        controlError = nil
+        do {
+            controlTask = try ExitProbeSubprocessLoader().launch(executable: source.readerURL, arguments: args,
+                                                                 decode: SelectorControl.self) { [weak self] result in
+                DispatchQueue.main.async {
+                    guard let self, self.controlGeneration == id else { return }
+                    self.controlTask = nil
+                    self.controlling = nil
+                    if case let .failure(error) = result {
+                        self.controlError = (group.name, error.localizedDescription)
+                    }
+                    completion()
+                }
+            }
+        } catch {
+            controlling = nil
+            controlError = (group.name, error.localizedDescription)
+        }
+    }
+
     func reset() {
+        controlGeneration = UUID()
+        controlTask?.cancel()
+        controlTask = nil
+        controlling = nil
+        controlError = nil
         inventoryGeneration += 1
         observationGeneration += 1
         inventoryTask?.cancel()

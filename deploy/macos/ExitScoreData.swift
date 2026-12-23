@@ -4,6 +4,9 @@ struct ExitScoreBoard: Decodable, Sendable {
     let from, until: Date
     let groups: [ExitScoreGroup]
     let warnings: [String]?
+    let appWatch: Bool?
+    let unattributed: ScoreStability?
+    let idleSeconds, targetCount, intervalSeconds: Int?
 }
 
 struct ExitScoreGroup: Decodable, Identifiable, Sendable {
@@ -30,6 +33,8 @@ struct ExitScoreGroup: Decodable, Identifiable, Sendable {
 struct ExitScoreRow: Decodable, Identifiable, Sendable {
     let name, status: String
     let present: Bool
+    let stability: ScoreStability?
+    let probeOnly: Bool?
     let matched, mismatched, unknown, unpaired, compared, different: Int
     let changes, cfChanges, streak, days: Int
     let firstAt, since, lastMismatch: Date?
@@ -60,6 +65,61 @@ struct ExitScoreRow: Decodable, Identifiable, Sendable {
         case "unknown": return latest?.google == nil ? "未确认" : "未设目标"
         default: return "未测"
         }
+    }
+}
+
+struct ScoreStability: Decodable, Sendable {
+    let idleOK, idleLost, pingOK, pingLost, inconclusive, incidents, attempts: Int
+    let recent: [StabilityReading]
+
+    var hasFailure: Bool { idleLost + pingLost + incidents > 0 }
+    var compact: String {
+        var fields = [String]()
+        if idleOK + idleLost > 0 { fields.append("静默通过 \(idleOK)/\(idleOK + idleLost)") }
+        if pingOK + pingLost > 0 { fields.append("保活通过 \(pingOK)/\(pingOK + pingLost)") }
+        if incidents > 0 { fields.append("应用异常 \(incidents) 次 · \(attempts) 次失败尝试") }
+        if inconclusive > 0 { fields.append("未判定 \(inconclusive)") }
+        return fields.joined(separator: "    ")
+    }
+}
+
+struct StabilityReading: Decodable, Sendable {
+    let at: Date
+    let kind: String
+    let node, ip, target, outcome: String?
+    let traceAt: Date?
+    let requestedMs, idleMs, pingMs, attempts: Int?
+    let errors: [String: Int]?
+    let transport: String?
+
+    enum CodingKeys: String, CodingKey {
+        case at, kind, node, ip, target, outcome, traceAt, requestedMs, idleMs, pingMs, attempts, errors
+        case transport = "protocol"
+    }
+
+    var summary: String {
+        if kind == "antigravity" {
+            let names = ["eof": "EOF", "reset": "重置", "tls_record": "TLS 记录错误", "timeout": "超时"]
+            let counts = (errors ?? [:]).sorted { $0.key < $1.key }.map { "\(names[$0.key] ?? $0.key) × \($0.value)" }
+            return "Antigravity · " + counts.joined(separator: " · ")
+        }
+        let seconds = Double(idleMs ?? 0) / 1000
+        let duration = String(format: "%.2f s", seconds)
+        let verdict: String
+        switch outcome {
+        case "ok": verdict = "通过"
+        case "closed": verdict = "连接关闭"
+        case "tls_record": verdict = "TLS 记录错误"
+        case "timeout": verdict = "超时，未判定"
+        case "unsupported": verdict = "目标不支持静默测量"
+        case "budget": verdict = "达到探测上限"
+        case "dial": verdict = "连接未就绪"
+        case "protocol": verdict = "协议未确认"
+        case "goaway": verdict = "对端发送 GOAWAY，未判定"
+        default: verdict = "未判定"
+        }
+        let mode = kind == "ping" ? "每 \((pingMs ?? 0) / 1000) s 保活" : "静默"
+        return "\(mode) \(duration) / \((requestedMs ?? 0) / 1000) s · \(verdict)"
     }
 }
 
@@ -114,6 +174,8 @@ struct ExitScoreTransition: Decodable, Sendable {
         case "countryRecovery": return "地区恢复"
         case "hardFailure": return "心跳失败"
         case "slowConfirmation": return "持续降速"
+        case "manualTolerance": return "手选超出容差"
+        case "probeOnlyRecovery": return "原节点仅探测"
         case "scheduledSweep": return "完整扫描"
         default: return source == "observed" ? "外部切换" : "已记录切换"
         }
@@ -150,6 +212,8 @@ enum ExitScoreExport {
                        "最近 Trace IP", "Trace 时间"]
         }
         header.append(addresses ? "时段内关联节点" : "时段内关联 IP")
+        if !addresses { header.append("仅探测") }
+        header += ["静默通过", "静默断开", "保活通过", "保活断开", "未判定", "应用异常事件", "失败尝试"]
         var lines = [header.joined(separator: "\t")]
         let stamp = ISO8601DateFormatter()
         func cell(_ text: String) -> String {
@@ -170,6 +234,12 @@ enum ExitScoreExport {
                 fields += [n.lastTrace?.ip ?? "", n.lastTrace.map { stamp.string(from: $0.traceAt ?? $0.at) } ?? ""]
             }
             fields.append(n.related.joined(separator: " | "))
+            if !addresses { fields.append(n.probeOnly == true ? "是" : "否") }
+            if let s = n.stability {
+                fields += [s.idleOK, s.idleLost, s.pingOK, s.pingLost, s.inconclusive, s.incidents, s.attempts].map(String.init)
+            } else {
+                fields += Array(repeating: "", count: 7)
+            }
             lines.append(fields.map(cell).joined(separator: "\t"))
         }
         return lines.joined(separator: "\n")

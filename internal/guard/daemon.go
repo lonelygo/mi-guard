@@ -62,6 +62,14 @@ func (r *Runner) Daemon(ctx context.Context) error {
 			go runtime.countryLoop(ctx, group)
 		}
 	}
+	if r.Cfg.LongConnection.Interval > 0 {
+		runtime.wg.Add(1)
+		go runtime.stabilityLoop(ctx)
+	}
+	if r.Cfg.AppWatch.Enabled {
+		runtime.wg.Add(1)
+		go runtime.appWatchLoop(ctx)
+	}
 	runtime.wg.Add(4)
 	go runtime.exitEventLoop(ctx)
 	go runtime.fullScanLoop(ctx)
@@ -159,6 +167,12 @@ func (d *daemonRuntime) heartbeat(ctx context.Context, group config.Group) error
 }
 
 func (d *daemonRuntime) recoverHard(ctx context.Context, group config.Group, current string) error {
+	if reason, err := d.runner.automaticBlock(group.Name, current, "hardFailure"); err != nil || reason != "" {
+		if err == nil {
+			d.runner.recordDecisionOutcome(ctx, group, current, "skipped", reason, []model.Sample{{Node: current, Kind: "recovery", Attempts: 1, Failures: 1, Error: "heartbeat"}}, policy.LatencyGate{})
+		}
+		return err
+	}
 	if group.GoogleCountry != "" {
 		return d.recoverCountry(ctx, group, current, nil)
 	}
@@ -249,7 +263,7 @@ func (d *daemonRuntime) runFullScan(ctx context.Context, groups []config.Group) 
 			summaries = append(summaries, group.Name+"：无法读取测速历史")
 			continue
 		}
-		candidates, err := d.candidates(ctx, group.Name)
+		candidates, err := d.probeCandidates(ctx, group.Name)
 		if err != nil {
 			failed("candidates")
 			d.runner.logWarn("list sweep candidates failed", "group", group.Name, "error", err)
@@ -294,9 +308,11 @@ func (d *daemonRuntime) runFullScan(ctx context.Context, groups []config.Group) 
 		if err := d.runner.RecordGroupLatencies(ctx, group.Name, fresh); err != nil {
 			d.runner.logWarn("record sweep latencies failed", "group", group.Name, "error", err)
 		}
-		ranked := policy.Rank(proxy.Now, gate.Filter(fresh), before.Samples, d.runner.Cfg.Selection.NearBestPct)
+		ranked := policy.Rank(proxy.Now, automaticSamples(group, gate, fresh), before.Samples, d.runner.Cfg.Selection.NearBestPct)
 		summary := summarize(group.Name, proxy.Now, ranked)
-		if allBandwidthExcluded(gate, fresh) {
+		if allProbeOnly(group, fresh) {
+			summary = group.Name + "：全部节点仅探测，保留当前选择"
+		} else if allBandwidthExcluded(gate, fresh) {
 			summary = group.Name + "：" + noLatencyCandidate
 		} else if current, ok := sampleFor(proxy.Now, fresh); ok && gate.Exclusion(current) != "" && len(ranked) > 0 {
 			summary = fmt.Sprintf("%s：当前 %s 未通过延迟筛选，推荐 %s %.1f Mbps", group.Name, proxy.Now, ranked[0].Node, ranked[0].Mbps)
@@ -405,13 +421,38 @@ func (d *daemonRuntime) considerSlow(ctx context.Context, group config.Group, cu
 	}
 	// A complete group round with no eligible measured member cannot justify a
 	// performance switch. Single-node quick checks still get a confirmation.
+	if currentSample.Kind == "sweep" && allProbeOnly(group, fresh) {
+		d.cancelPendingSlow(group.Name)
+		d.runner.recordDecisionOutcome(ctx, group, current, "kept", "所有候选仅探测，保留当前节点", fresh, gate)
+		return
+	}
 	if currentSample.Kind == "sweep" && allBandwidthExcluded(gate, fresh) {
 		d.cancelPendingSlow(group.Name)
 		d.runner.recordDecisionOutcome(ctx, group, current, "kept", noLatencyCandidate, fresh, gate)
 		return
 	}
+	if reason, err := d.runner.automaticBlock(group.Name, current, "performance"); err != nil || reason != "" {
+		if err != nil {
+			reason = "无法读取选线保护状态，保留当前节点"
+		}
+		d.cancelPendingSlow(group.Name)
+		d.runner.recordDecisionOutcome(ctx, group, current, "kept", reason, fresh, gate)
+		return
+	}
 	baseline := policy.Baseline(currentSample, past)
-	if !bandwidthDegraded(currentSample, baseline, group.MinMbps, d.runner.Cfg.Selection.SevereDropPct) {
+	manual := d.runner.isManual(group.Name, current)
+	// A previously automatic incumbent can become observation-only after a
+	// config change. An explicit external choice still has its own tolerance.
+	degraded := !manual && group.Excluded(current) || bandwidthDegraded(currentSample, baseline, group.MinMbps, d.runner.Cfg.Selection.SevereDropPct)
+	if manual && policy.HasBandwidth(currentSample) && currentSample.Mbps >= group.MinMbps {
+		if !d.manualCheck(ctx, group, currentSample, fresh, past, gate) && (len(fresh) > 1 || !degraded) {
+			d.cancelPendingSlow(group.Name)
+			d.runner.recordDecisionOutcome(ctx, group, current, "kept", "尊重手选，未发现超出带宽或延迟容差的合格替代节点", fresh, gate)
+			return
+		}
+		degraded = true
+	}
+	if !degraded {
 		d.cancelPendingSlow(group.Name)
 		d.runner.recordDecisionOutcome(ctx, group, current, "kept", "", fresh, gate)
 		return
@@ -430,6 +471,8 @@ func (d *daemonRuntime) considerSlow(ctx context.Context, group config.Group, cu
 
 func (d *daemonRuntime) confirmSlow(ctx context.Context, group config.Group, initial model.Sample, baseline float64, initialFresh, past []model.Sample, generation uint64, gate policy.LatencyGate) {
 	current := initial.Node
+	manual := d.runner.isManual(group.Name, current)
+	excluded := group.Excluded(current) && !manual
 	required := d.runner.Cfg.Selection.SlowConfirmations
 	if required < 2 {
 		required = 2
@@ -452,7 +495,7 @@ func (d *daemonRuntime) confirmSlow(ctx context.Context, group config.Group, ini
 			d.runner.recordDecisionOutcome(ctx, group, current, "failed", "复测未完成", []model.Sample{initial, currentResult}, gate)
 			return
 		}
-		if !policy.Comparable(initial, currentResult) || !bandwidthDegraded(currentResult, baseline, group.MinMbps, d.runner.Cfg.Selection.SevereDropPct) {
+		if !policy.Comparable(initial, currentResult) || !manual && !excluded && !bandwidthDegraded(currentResult, baseline, group.MinMbps, d.runner.Cfg.Selection.SevereDropPct) {
 			d.runner.recordDecisionOutcome(ctx, group, current, "kept", "复测未确认持续降速", []model.Sample{initial, currentResult}, gate)
 			return
 		}
@@ -480,10 +523,10 @@ func (d *daemonRuntime) confirmSlow(ctx context.Context, group config.Group, ini
 		}
 	}
 	limit := 2
-	if sameSweep && group.GoogleCountry != "" {
+	if sameSweep && (group.GoogleCountry != "" || manual) {
 		limit = len(seed)
 	}
-	shortlist := alternativeNodes(current, policy.Rank(current, gate.Filter(seed), past, d.runner.Cfg.Selection.NearBestPct), limit)
+	shortlist := alternativeNodes(current, policy.Rank(current, automaticSamples(group, gate, seed), past, d.runner.Cfg.Selection.NearBestPct), limit)
 	if !sameSweep {
 		shortlist = appendUnknownAlternatives(shortlist, current, candidates, 2)
 	}
@@ -501,7 +544,7 @@ func (d *daemonRuntime) confirmSlow(ctx context.Context, group config.Group, ini
 	if sameSweep {
 		// Keep the measurements that explain why faster nodes missed the shortlist.
 		for _, result := range seed {
-			if result.Node != current && gate.Exclusion(result) != "" {
+			if result.Node != current && (group.Excluded(result.Node) || gate.Exclusion(result) != "") {
 				confirmed = append(confirmed, result)
 			}
 		}
@@ -510,7 +553,35 @@ func (d *daemonRuntime) confirmSlow(ctx context.Context, group config.Group, ini
 		d.runner.recordDecisionOutcome(ctx, group, current, "kept", noLatencyCandidate, confirmed, gate)
 		return
 	}
-	ranked := policy.Rank(current, gate.Filter(confirmed), past, d.runner.Cfg.Selection.NearBestPct)
+	if manual || excluded {
+		trigger := "manualTolerance"
+		var ranked []model.Sample
+		if excluded {
+			trigger = "probeOnlyRecovery"
+			ranked = rankReplacements(group, current, confirmed, past, gate, d.runner.Cfg.Selection.NearBestPct)
+		} else {
+			ranked = d.runner.manualAlternatives(group, currentResult, confirmed, past, gate)
+		}
+		if len(ranked) == 0 {
+			reason := "复测后未发现超出手选容差的合格替代节点"
+			if excluded {
+				reason = "当前节点仅探测，暂无合格替代节点"
+			}
+			d.runner.recordDecisionOutcome(ctx, group, current, "kept", reason, confirmed, gate)
+			return
+		}
+		if !d.pendingMatches(group.Name, current, generation) || d.runner.isManual(group.Name, current) != manual {
+			return
+		}
+		selected, err := d.apply(ctx, group, current, ranked, confirmed, past, trigger, gate)
+		if err != nil {
+			d.runner.logWarn("selector preference recovery failed", "trigger", trigger, "group", group.Name, "error", err)
+			return
+		}
+		d.markSwitched(group.Name, selected)
+		return
+	}
+	ranked := policy.Rank(current, automaticSamples(group, gate, confirmed), past, d.runner.Cfg.Selection.NearBestPct)
 	forceReplacement := currentResult.Error != "" || currentResult.Mbps <= 0 || group.MinMbps > 0 && currentResult.Mbps < group.MinMbps
 	if forceReplacement {
 		ranked = withoutNode(ranked, current)
@@ -750,6 +821,13 @@ func (d *daemonRuntime) measure(ctx context.Context, node, kind string, limit in
 		return d.measureFn(ctx, node, kind, limit)
 	}
 	return d.runner.Measure(ctx, node, kind, limit)
+}
+
+func (d *daemonRuntime) probeCandidates(ctx context.Context, group string) ([]string, error) {
+	if d.candidatesFn != nil {
+		return d.candidatesFn(ctx, group)
+	}
+	return d.runner.ProbeCandidates(ctx, group)
 }
 
 func (d *daemonRuntime) candidates(ctx context.Context, group string) ([]string, error) {

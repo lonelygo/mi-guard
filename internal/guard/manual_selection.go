@@ -129,6 +129,9 @@ func (r *Runner) SelectNode(ctx context.Context, request ManualSelectionRequest)
 		}
 		results = append(results, primary)
 		recordErr := r.recordSelection(ctx, primary, primaryObserved)
+		if r.Store != nil {
+			recordErr = errors.Join(recordErr, r.Store.SelectionOrigin(ctx, group.Name, chosen.Node, true))
+		}
 		if primary.Action == "kept" {
 			return recordErr
 		}
@@ -139,12 +142,15 @@ func (r *Runner) SelectNode(ctx context.Context, request ManualSelectionRequest)
 			if outcome.Action == "skipped" && outcome.Reason == "跟随组已被其他操作修改，保留当前选择" && followErr == nil {
 				followErr = fmt.Errorf("%w: follower %s changed after primary selection", ErrManualOverride, model.QuoteName(follower))
 			}
-			recordErr = errors.Join(recordErr, followErr, r.recordSelection(ctx, outcome, followerObserved))
+			if group.Follow == "" {
+				recordErr = errors.Join(recordErr, followErr)
+			}
+			recordErr = errors.Join(recordErr, r.recordSelection(ctx, outcome, followerObserved))
 			switch outcome.Action {
 			case "switched":
-				detail = joinSelectionDetail(detail, "直出组已跟随")
+				detail = joinSelectionDetail(detail, followMessage(group, true))
 			case "kept":
-				detail = joinSelectionDetail(detail, "直出组已选中该节点")
+				detail = joinSelectionDetail(detail, followMessage(group, false))
 			case "skipped":
 				detail = joinSelectionDetail(detail, outcome.Reason)
 			}

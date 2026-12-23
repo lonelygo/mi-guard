@@ -54,21 +54,27 @@ type LedgerSample struct {
 }
 
 type LedgerGroup struct {
-	Name            string                           `json:"name"`
-	Chain           string                           `json:"chain"`
-	Configured      bool                             `json:"configured"` // Backward-compatible managed-group flag.
-	Role            string                           `json:"role"`       // managed, follower or observed.
-	Node            string                           `json:"node"`       // Last recorded selection, as of LastSeen.
-	Since           *time.Time                       `json:"since"`
-	LastSeen        *time.Time                       `json:"lastSeen"`
-	GuardSelected   bool                             `json:"guardSelected"`
-	LongestNode     string                           `json:"longestNode"`
-	LongestSeconds  float64                          `json:"longestSeconds"`
-	Egress          *history.ExitObservation         `json:"egress,omitempty"`
-	LongestEgress   *history.ExitObservation         `json:"longestEgress,omitempty"`
-	ExpectedCountry string                           `json:"expectedCountry,omitempty"`
-	MemberGoogle    *history.GoogleRegionObservation `json:"memberGoogle,omitempty"`
-	FinalGoogle     *history.GoogleRegionObservation `json:"finalGoogle,omitempty"`
+	Control            *history.Control                 `json:"control,omitempty"`
+	FollowGroup        string                           `json:"followGroup,omitempty"`
+	Exclude            string                           `json:"excludeRegex,omitempty"`
+	ProbeOnly          bool                             `json:"probeOnly,omitempty"`
+	ManualBandwidthPct float64                          `json:"manualBandwidthPct,omitempty"`
+	ManualLatencyPct   float64                          `json:"manualLatencyPct,omitempty"`
+	Name               string                           `json:"name"`
+	Chain              string                           `json:"chain"`
+	Configured         bool                             `json:"configured"` // Backward-compatible managed-group flag.
+	Role               string                           `json:"role"`       // managed, follower or observed.
+	Node               string                           `json:"node"`       // Last recorded selection, as of LastSeen.
+	Since              *time.Time                       `json:"since"`
+	LastSeen           *time.Time                       `json:"lastSeen"`
+	GuardSelected      bool                             `json:"guardSelected"`
+	LongestNode        string                           `json:"longestNode"`
+	LongestSeconds     float64                          `json:"longestSeconds"`
+	Egress             *history.ExitObservation         `json:"egress,omitempty"`
+	LongestEgress      *history.ExitObservation         `json:"longestEgress,omitempty"`
+	ExpectedCountry    string                           `json:"expectedCountry,omitempty"`
+	MemberGoogle       *history.GoogleRegionObservation `json:"memberGoogle,omitempty"`
+	FinalGoogle        *history.GoogleRegionObservation `json:"finalGoogle,omitempty"`
 }
 
 func writeDashboardHistory(out io.Writer, path string) error {
@@ -101,6 +107,18 @@ func writeDashboardHistoryForDecision(out io.Writer, path, decisionID string) er
 	}
 	if exitErr != nil {
 		result.EgressWarning = "无法读取出口观测记录，测速与线路选用历史仍可正常查看。"
+	}
+	controls, controlErr := store.Controls()
+	if controlErr != nil {
+		result.DecisionWarning = "读取自动选线保护状态失败。"
+	} else {
+		for i, g := range cfg.Groups {
+			c := controls[g.Name]
+			if c != (history.Control{}) {
+				c.ManualNode, c.Node = dashboardLabel(c.ManualNode), dashboardLabel(c.Node)
+				result.Groups[i].Control = &c
+			}
+		}
 	}
 	if len(cfg.Selection.GoogleCountry) != 0 {
 		watches, watchErr := store.CountryWatches()
@@ -178,6 +196,11 @@ func dashboardGroups(cfg config.Config, selections map[string]history.SelectionT
 		included[g.Name] = true
 		row := dashboardGroup(g.Name, g.Chain, dashboardRoleManaged, selections[g.Name], byIdentity)
 		row.ExpectedCountry = g.GoogleCountry
+		row.FollowGroup = dashboardLabel(cfg.Selection.Follower(g))
+		row.Exclude = g.Exclude
+		row.ProbeOnly = row.Node != "" && g.Excluded(selections[g.Name].Node)
+		row.ManualBandwidthPct = cfg.Selection.ManualBandwidthPct
+		row.ManualLatencyPct = cfg.Selection.ManualLatencyPct
 		rows = append(rows, row)
 	}
 	followers := make(map[string]bool)

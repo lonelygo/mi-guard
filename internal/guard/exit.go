@@ -22,13 +22,14 @@ import (
 // be inspected through a pinned loopback listener or the isolated benchmark
 // selector.
 type ExitTarget struct {
-	survey  bool
-	Group   string
-	Chain   string
-	Current string
-	Nodes   []string
-	Managed bool
-	Issue   string
+	survey    bool
+	benchOnly bool
+	Group     string
+	Chain     string
+	Current   string
+	Nodes     []string
+	Managed   bool
+	Issue     string
 }
 
 const (
@@ -341,7 +342,7 @@ func (r *Runner) readDirectExit(ctx context.Context, target ExitTarget, node str
 		if err != nil {
 			return errors.Join(ErrExitConfiguration, fmt.Errorf("read serving core routing metadata: %w", err))
 		}
-		if proxyURL, found := localListenerURL(coreFile, target.Group); found && observingCurrent && !automatic {
+		if proxyURL, found := localListenerURL(coreFile, target.Group); found && observingCurrent && !automatic && !target.benchOnly {
 			observation, err = inspect(proxyURL, target.Group, node)
 			if err != nil {
 				return errors.Join(ErrExitUnavailable, err)

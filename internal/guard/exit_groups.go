@@ -3,7 +3,6 @@ package guard
 import (
 	"cmp"
 	"context"
-	"regexp"
 	"slices"
 	"strings"
 
@@ -47,14 +46,6 @@ func (r *Runner) ExitGroups(all map[string]model.Proxy) []ExitGroup {
 			continue
 		}
 		g := ExitGroup{Name: name, Current: p.Now, Chain: cfg.Chain, Expected: cfg.GoogleCountry}
-		var excluded *regexp.Regexp
-		if cfg.Exclude != "" {
-			var err error
-			excluded, err = regexp.Compile(cfg.Exclude)
-			if err != nil {
-				continue
-			}
-		}
 		seen := map[string]bool{}
 		for _, node := range p.All {
 			leaf := all[node]
@@ -63,7 +54,7 @@ func (r *Runner) ExitGroups(all map[string]model.Proxy) []ExitGroup {
 			}
 			seen[node] = true
 			g.Nodes = append(g.Nodes, node)
-			if available[node] && (excluded == nil || !excluded.MatchString(node)) {
+			if available[node] {
 				g.SurveyCount++
 			}
 		}

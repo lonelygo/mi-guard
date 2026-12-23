@@ -3,6 +3,11 @@ import Foundation
 @main
 private enum DashboardDataTests {
     static func main() throws {
+        let sampleControl = Data(#"{"node":"N","manualNode":"N","mode":"pin","until":"2026-12-23T12:00:00.2Z","allowHardFailure":true}"#.utf8)
+        let control = try DashboardSnapshot.decoder.decode(SelectorControl.self, from: sampleControl)
+        precondition(control.isPinned("N", at: control.until!.addingTimeInterval(-1)))
+        precondition(!control.isPinned("N", at: control.until!))
+        precondition(!control.isPinned("changed", at: control.until!.addingTimeInterval(-1)))
         let wire = """
         {
           "budgetBytes":9000000000,"usedBytes":109,"pendingBytes":40,

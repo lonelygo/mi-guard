@@ -78,8 +78,11 @@ func reportLiveGroup(out io.Writer, group config.Group, current string, nodes []
 	if group.Chain != "" {
 		target = displayText(group.Chain) + " → 前置组 " + displayText(group.Name)
 	}
-	healthy, unknown := 0, 0
+	healthy, unknown, observationOnly := 0, 0, 0
 	for _, n := range nodes {
+		if group.Excluded(n) {
+			observationOnly++
+		}
 		p, present := probes[n]
 		if present && p.err == nil {
 			healthy++
@@ -90,6 +93,9 @@ func reportLiveGroup(out io.Writer, group config.Group, current string, nodes []
 	uncertain := ""
 	if unknown > 0 {
 		uncertain = fmt.Sprintf("，%d 个未能确认", unknown)
+	}
+	if observationOnly > 0 {
+		uncertain += fmt.Sprintf("，%d 个仅探测", observationOnly)
 	}
 	delay := "未知"
 	if p, ok := probes[current]; ok {

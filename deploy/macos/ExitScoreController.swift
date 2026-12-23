@@ -6,6 +6,7 @@ final class ExitScoreController: ObservableObject {
     @Published private(set) var board: ExitScoreBoard?
     @Published private(set) var loading = false
     @Published private(set) var surveying = false
+    @Published private(set) var testing = false
     @Published private(set) var days = 7
     @Published private(set) var errorText: String?
     @Published private(set) var report: String?
@@ -23,6 +24,7 @@ final class ExitScoreController: ObservableObject {
         board = nil
         loading = false
         surveying = false
+        testing = false
         errorText = nil
         report = nil
     }
@@ -98,6 +100,44 @@ final class ExitScoreController: ObservableObject {
         } catch { loading = false; surveying = false; errorText = error.localizedDescription }
     }
 
+    func testStability(_ group: ExitScoreGroup, ping: Int) {
+        guard let input = source, !loading, group.live, group.path != "final" else { return }
+        let id = UUID()
+        generation = id
+        loading = true
+        testing = true
+        surveying = true
+        report = ping == 0 ? "正在测试静默连接，生产选线保持不变。" : "正在测试周期 PING 保活，生产选线保持不变。"
+        errorText = nil
+        var args = ["stability", "--probe", "-g", group.name, "--ping-interval", "\(ping)s"]
+        if let config = input.configURL { args += ["-c", config.path] }
+        do {
+            operation = try loader.launch(executable: input.readerURL, arguments: args,
+                                          decode: [StabilityReading].self) { [weak self] result in
+                Task { @MainActor in
+                    guard let self, self.generation == id else { return }
+                    self.operation = nil
+                    self.loading = false
+                    self.testing = false
+                    self.surveying = false
+                    switch result {
+                    case .success(let rows):
+                        let count = rows.filter { $0.outcome == "ok" }.count
+                        self.report = "\(group.name) · \(rows.count) 次长连接探测，\(count) 次通过。展开节点查看详情。"
+                    case .failure(let error): self.report = error.localizedDescription
+                    }
+                    self.refresh(preservingReport: true)
+                }
+            }
+        } catch {
+            loading = false
+            testing = false
+            surveying = false
+            report = nil
+            errorText = error.localizedDescription
+        }
+    }
+
     func cancelSurvey() {
         guard surveying else { return }
         generation = UUID()
@@ -105,7 +145,8 @@ final class ExitScoreController: ObservableObject {
         operation = nil
         loading = false
         surveying = false
-        report = "已停止补测，保留已完成的记录。"
+        testing = false
+        report = "已停止探测，保留已完成的记录。"
         refresh(preservingReport: true)
     }
 }

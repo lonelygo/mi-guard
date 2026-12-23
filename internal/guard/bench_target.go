@@ -55,6 +55,9 @@ func (r *Runner) RecordGroupLatencies(ctx context.Context, group string, measure
 	if group == "" || group == r.Cfg.Mihomo.TestGroup || r.Store == nil {
 		return nil
 	}
+	if g, ok := r.Managed(group); ok && g.Exclude != "" {
+		measured = slices.DeleteFunc(slices.Clone(measured), func(s model.Sample) bool { return g.Excluded(s.Node) })
+	}
 	return r.Store.RecordLatencyRound(ctx, group, r.Cfg.LatencyProbeKey(), measured)
 }
 

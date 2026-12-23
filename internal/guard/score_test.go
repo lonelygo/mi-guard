@@ -152,7 +152,7 @@ func TestSurveyRestoresOnCancellationOrProductionChange(t *testing.T) {
 	}
 }
 
-func TestSurveyExcludesDialersAndConfiguredExclusions(t *testing.T) {
+func TestSurveyIncludesProbeOnlyButExcludesDialers(t *testing.T) {
 	f := newCountryFixture(t, "US")
 	f.runner.Cfg.Speed.TraceURL = "https://example.invalid/trace"
 	f.group.Exclude = "^c$"
@@ -164,7 +164,7 @@ func TestSurveyExcludesDialersAndConfiguredExclusions(t *testing.T) {
 	b.Dialer = "warp"
 	f.proxies["b"] = b
 	res, err := f.runner.Survey(context.Background(), f.group)
-	if err != nil || res.Total != 1 || res.Checked != 1 || len(f.writes) != 0 || len(f.queries) != 1 {
+	if err != nil || res.Total != 2 || res.Checked != 2 || !slices.Equal(f.writes, []string{"bench=c", "bench=a"}) || !slices.Equal(f.queries, []string{"a", "c"}) {
 		t.Fatal(res, err, f.writes, f.queries)
 	}
 }
