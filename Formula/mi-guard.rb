@@ -5,9 +5,9 @@ class MiGuard < Formula
 
   # BEGIN HOMEBREW_STABLE_METADATA
   stable do
-    url "https://github.com/lonelygo/mi-guard/releases/download/v1.4.0/mi-guard-1.4.0-darwin-arm64.tar.gz"
-    version "1.4.0"
-    sha256 "3c526b32c875789b1765c3e644fe163cd51052c9a12e6c364dfddf0b5ac5d547"
+    url "https://github.com/lonelygo/mi-guard/releases/download/v1.5.0/mi-guard-1.5.0-darwin-arm64.tar.gz"
+    version "1.5.0"
+    sha256 "60730a78b47217f909a4065f6cab5a5caa42234bccc9bd22724e80b5cab4dc29"
     depends_on arch: :arm64
   end
   # END HOMEBREW_STABLE_METADATA
