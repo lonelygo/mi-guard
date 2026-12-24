@@ -20,7 +20,7 @@ func calendarBoundaries(t time.Time) []time.Time {
 	return slices.CompactFunc(points, func(a, b time.Time) bool { return a.Equal(b) })
 }
 
-func routeHistory(ctx context.Context, store *history.Store, now time.Time) ([]pastRow, error) {
+func (m *Monitor) routeHistory(ctx context.Context, store *history.Store, now time.Time) ([]pastRow, error) {
 	points := calendarBoundaries(now)
 	rows := []pastRow{}
 	for i := 1; i < len(points); i++ {
@@ -31,7 +31,12 @@ func routeHistory(ctx context.Context, store *history.Store, now time.Time) ([]p
 		}
 		for _, v := range data {
 			r := route{label: v.Chain, entry: v.Entry, via: v.Exit, provenance: v.RegionSource, target: v.Target}
-			rows = append(rows, pastRow{row(r, count{v.UploadBytes, v.DownloadBytes, v.Connections}), begin, end, v.Connections})
+			past := pastRow{pathRow: row(r, count{v.UploadBytes, v.DownloadBytes, v.Connections}),
+				Start: begin, End: end, Connections: v.Connections}
+			if m.recordMatches {
+				past.MatchKey = v.MatchKey()
+			}
+			rows = append(rows, past)
 		}
 	}
 	return rows, nil
@@ -60,7 +65,7 @@ func (m *Monitor) Display(ctx context.Context, store *history.Store, w io.Writer
 			return ctx.Err()
 		}
 		if refreshed.IsZero() || now.Sub(refreshed) >= time.Minute || refreshed.Day() != now.Day() {
-			rows, err := routeHistory(ctx, store, now)
+			rows, err := m.routeHistory(ctx, store, now)
 			if err != nil {
 				historyError = "无法读取航线历史。请检查分析数据库的权限或版本。"
 			} else {

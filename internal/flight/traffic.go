@@ -1,5 +1,5 @@
 // Package flight projects Mihomo's active connection snapshots into regional
-// routes. Only region codes, safe route labels and aggregated counters persist.
+// routes. Optional MATCH attribution expires separately from regional totals.
 package flight
 
 import (
@@ -44,6 +44,7 @@ type Monitor struct {
 	directGroups     map[string]bool
 	configuredFronts map[string]string
 	explicitDB       bool
+	recordMatches    bool
 	geoCache         map[netip.Addr]string
 }
 
@@ -72,7 +73,8 @@ func New(c config.Config, core source) *Monitor {
 	return &Monitor{
 		core: core, country: discoverCountry(c.FlightMap.CountryDB, c.FlightMap.CoreRelativeCountryDB, c.Mihomo.ConfigPath),
 		names: c.FlightMap.RouteRegions, explicitDB: c.FlightMap.CountryDB != "",
-		geoCache: make(map[netip.Addr]string), managed: managed, directGroups: directGroups, configuredFronts: configuredFronts,
+		recordMatches: c.FlightMap.MatchDetailsEnabled(),
+		geoCache:      make(map[netip.Addr]string), managed: managed, directGroups: directGroups, configuredFronts: configuredFronts,
 	}
 }
 func (m *Monitor) Close() { m.country.close() }
@@ -206,25 +208,38 @@ func addCounter(a, b int64) int64 {
 
 // Traffic before the first observation, across an outage or before a counter
 // reset cannot be attributed to this time window. Never replay it into history.
-func deltas(old, current snapshot, last, now time.Time) []history.RouteBucket {
+func (m *Monitor) pollDeltas(old, current snapshot, last, now time.Time, raw []mihomo.TrafficConnection) ([]history.RouteBucket, []history.MatchDelta) {
 	if old == nil || !now.After(last) || now.Sub(last) > 3*pollInterval {
-		return nil
+		return nil, nil
 	}
 	grouped := map[route]count{}
+	var details []history.MatchDelta
 	for id, next := range current {
 		d := connectionDelta(old, id, next, last, now)
-		if d.up != 0 || d.down != 0 || d.connections != 0 {
-			sum(grouped, next.r, d)
+		if d == (count{}) {
+			continue
 		}
+		sum(grouped, next.r, d)
+		if !m.recordMatches || !businessMatch(&raw[next.sourceIndex]) {
+			continue
+		}
+		details = append(details, history.MatchDelta{
+			Start: now, RouteKey: next.r.bucket(now, d).MatchKey(), MatchPeer: matchPeer(&raw[next.sourceIndex]),
+			UploadBytes: d.up, DownloadBytes: d.down, Connections: d.connections,
+		})
 	}
 	out := make([]history.RouteBucket, 0, len(grouped))
 	for r, n := range grouped {
-		out = append(out, history.RouteBucket{
-			Start: now, Entry: r.entry, Exit: r.via, RegionSource: r.provenance, Target: r.target,
-			Chain: r.label, DownloadBytes: n.down, UploadBytes: n.up, Connections: n.connections,
-		})
+		out = append(out, r.bucket(now, n))
 	}
-	return out
+	return out, details
+}
+
+func (r route) bucket(now time.Time, n count) history.RouteBucket {
+	return history.RouteBucket{
+		Start: now, Entry: r.entry, Exit: r.via, RegionSource: r.provenance, Target: r.target,
+		Chain: r.label, DownloadBytes: n.down, UploadBytes: n.up, Connections: n.connections,
+	}
 }
 
 func connectionDelta(previous snapshot, id string, next reading, last, now time.Time) count {
@@ -252,6 +267,7 @@ func (m *Monitor) collect(ctx context.Context, store *history.Store, logger *slo
 	var previous snapshot
 	var last time.Time
 	var pending []history.RouteBucket
+	var matches []history.MatchDelta
 	var token string
 	var lastWarning time.Time
 	for {
@@ -263,7 +279,7 @@ func (m *Monitor) collect(ctx context.Context, store *history.Store, logger *slo
 				previous = nil
 			} else {
 				cur := m.project(raw.Connections, false)
-				pending = deltas(previous, cur, last, now)
+				pending, matches = m.pollDeltas(previous, cur, last, now, raw.Connections)
 				previous, last = cur, now
 				if len(pending) > 0 {
 					token = rand.Text()
@@ -271,8 +287,8 @@ func (m *Monitor) collect(ctx context.Context, store *history.Store, logger *slo
 			}
 		}
 		if len(pending) > 0 {
-			if err := store.AddRouteBuckets(ctx, pending, token); err == nil {
-				pending = nil
+			if err := store.AddRoutePoll(ctx, pending, matches, token); err == nil {
+				pending, matches = nil, nil
 			} else if ctx.Err() == nil && time.Since(lastWarning) > time.Minute {
 				logger.Warn("flight history write failed", "error", err)
 				lastWarning = now
@@ -322,6 +338,7 @@ type pastRow struct {
 	Start       time.Time `json:"start"`
 	End         time.Time `json:"end"`
 	Connections int64     `json:"connections"`
+	MatchKey    string    `json:"matchKey,omitempty"`
 }
 type Frame struct {
 	GeneratedAt  time.Time     `json:"generatedAt"`

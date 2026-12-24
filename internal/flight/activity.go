@@ -58,7 +58,7 @@ type liveActivity struct {
 	Connections     []connectionDetail `json:"connections"`
 }
 
-// No process or request identity survives between snapshots.
+// No process or request identity survives between live snapshots.
 // An observer belongs to a single foreground reader, never to the recorder.
 type liveSession struct {
 	since, last time.Time
@@ -138,14 +138,10 @@ func (s *liveSession) observe(now time.Time, raw mihomo.TrafficSnapshot, current
 		}
 		key := sha256.Sum256([]byte(c.ID))
 		destination := liveDestination(c)
-		process := processName(c.Metadata.Process)
-		if process == "" && strings.HasPrefix(c.Metadata.ProcessPath, "/") {
-			process = processName(c.Metadata.ProcessPath)
-		}
 		a.Connections = append(a.Connections, connectionDetail{
 			ID: hex.EncodeToString(key[:12]), RouteID: row.ID, Destination: destination,
 			ResolvedDestination: liveResolvedDestination(c, destination),
-			Network:             strings.ToUpper(shortText(c.Metadata.Network, 12)), Process: process, Application: bundleName(c.Metadata.ProcessPath),
+			Network:             strings.ToUpper(shortText(c.Metadata.Network, 12)), Process: connectionProcess(c), Application: bundleName(c.Metadata.ProcessPath),
 			Rule: shortText(c.Rule, 64), RuleGroup: ruleGroup(c.Rule, c.RulePayload), Inbound: shortText(c.Metadata.Inbound, 32),
 			Bytes: volume{v.up, v.down}, Recent: recent,
 		})
@@ -205,6 +201,16 @@ func processName(value string) string {
 		return ""
 	}
 	return shortText(filepath.Base(strings.ReplaceAll(value, "\\", "/")), 128)
+}
+
+func connectionProcess(c *mihomo.TrafficConnection) string {
+	if process := processName(c.Metadata.Process); process != "" {
+		return process
+	}
+	if strings.HasPrefix(c.Metadata.ProcessPath, "/") {
+		return processName(c.Metadata.ProcessPath)
+	}
+	return ""
 }
 
 func liveDestination(c *mihomo.TrafficConnection) string {

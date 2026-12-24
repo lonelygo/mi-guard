@@ -55,6 +55,7 @@ struct FlightPinnedEvidence: View {
     @SwiftUI.State private var selectedGroup: String?
     @SwiftUI.State private var decisionsExpanded = false
     @SwiftUI.State private var selectedActionGroup: String?
+    @SwiftUI.State private var matchRefresh = 0
 
     private var baseRequest: FlightEvidenceRequest {
         FlightEvidenceRequest(source: source, horizon: horizon, group: nil)
@@ -99,7 +100,12 @@ struct FlightPinnedEvidence: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 9) {
-            targets
+            if horizon == .live {
+                targets
+            } else {
+                FlightMatchPanel(source: source, horizon: horizon, route: route, refresh: matchRefresh)
+                    .id(FlightEvidenceRequest(source: source, horizon: horizon, group: nil, matchKey: route.matchKey))
+            }
             Divider()
             evidence
         }
@@ -421,6 +427,7 @@ struct FlightPinnedEvidence: View {
     }
 
     private func refreshEvidence() {
+        matchRefresh += 1
         decisionsExpanded = false
         controller.invalidate([baseRequest] + [scopedRequest].compactMap { $0 })
         DispatchQueue.main.async { requestEvidence() }

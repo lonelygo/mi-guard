@@ -54,6 +54,12 @@ const (
 // transaction. sourceID must be stable for that poll, making a retry of the
 // entire batch idempotent across crashes and concurrent writers.
 func (s *Store) AddRouteBuckets(ctx context.Context, buckets []RouteBucket, sourceID string) error {
+	return s.AddRoutePoll(ctx, buckets, nil, sourceID)
+}
+
+// AddRoutePoll commits the opt-in attribution subset and its regional totals
+// under a single retry token. Ordinary RouteBuckets never expose attribution.
+func (s *Store) AddRoutePoll(ctx context.Context, buckets []RouteBucket, matches []MatchDelta, sourceID string) error {
 	if sourceID = strings.TrimSpace(sourceID); sourceID == "" {
 		return errors.New("route bucket source id is missing")
 	}
@@ -111,7 +117,11 @@ func (s *Store) AddRouteBuckets(ctx context.Context, buckets []RouteBucket, sour
 		}
 		return left.Connections < right.Connections
 	})
-	return s.addRouteBuckets(ctx, clean, sourceID)
+	details, err := normalizeMatches(clean, matches)
+	if err != nil {
+		return err
+	}
+	return s.addRouteBuckets(ctx, clean, details, sourceID)
 }
 
 // AddRouteBucket is the single-delta convenience form of AddRouteBuckets.

@@ -380,6 +380,7 @@ struct FlightRoute: Decodable, Hashable, Identifiable, Sendable {
     let downloadBytes: Int64
     let activeConnections: Int
     let observedAt: Date?
+    let matchKey: String?
     let hops: [String]
     let configuredFront: String?
     let observedExit: FlightObservedExit?
@@ -388,7 +389,8 @@ struct FlightRoute: Decodable, Hashable, Identifiable, Sendable {
     init(id: String, chain: String = "", entry: FlightPlace? = nil, entryIP: String? = nil, exit: FlightPlace? = nil,
          target: FlightPlace? = nil, uploadBytes: Int64 = 0, downloadBytes: Int64 = 0,
          activeConnections: Int = 0, observedAt: Date? = nil, hops: [String] = [],
-         configuredFront: String? = nil, observedExit: FlightObservedExit? = nil, recent: FlightVolume? = nil) {
+         configuredFront: String? = nil, observedExit: FlightObservedExit? = nil, recent: FlightVolume? = nil,
+         matchKey: String? = nil) {
         self.id = id
         self.chain = chain
         self.entry = entry
@@ -399,6 +401,7 @@ struct FlightRoute: Decodable, Hashable, Identifiable, Sendable {
         self.downloadBytes = downloadBytes
         self.activeConnections = activeConnections
         self.observedAt = observedAt
+        self.matchKey = matchKey
         self.hops = hops
         self.configuredFront = configuredFront
         self.observedExit = observedExit
@@ -406,7 +409,7 @@ struct FlightRoute: Decodable, Hashable, Identifiable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, chain, entry, entryIP, exit, target, uploadBytes, downloadBytes, activeConnections, observedAt, hops, configuredFront, observedExit, recent
+        case id, chain, entry, entryIP, exit, target, uploadBytes, downloadBytes, activeConnections, observedAt, matchKey, hops, configuredFront, observedExit, recent
     }
 
     init(from decoder: Decoder) throws {
@@ -421,6 +424,7 @@ struct FlightRoute: Decodable, Hashable, Identifiable, Sendable {
         downloadBytes = try values.decodeIfPresent(Int64.self, forKey: .downloadBytes) ?? 0
         activeConnections = try values.decodeIfPresent(Int.self, forKey: .activeConnections) ?? 0
         observedAt = try values.decodeIfPresent(Date.self, forKey: .observedAt)
+        matchKey = try values.decodeIfPresent(String.self, forKey: .matchKey)
         hops = try values.decodeIfPresent([String].self, forKey: .hops) ?? []
         configuredFront = try values.decodeIfPresent(String.self, forKey: .configuredFront)
         observedExit = try values.decodeIfPresent(FlightObservedExit.self, forKey: .observedExit)
@@ -441,6 +445,7 @@ struct FlightRoute: Decodable, Hashable, Identifiable, Sendable {
 struct FlightBucket: Decodable, Hashable, Sendable {
     let start: Date
     let end: Date
+    let matchKey: String?
     let chain: String
     let entry: FlightPlace?
     let exit: FlightPlace?
@@ -450,9 +455,11 @@ struct FlightBucket: Decodable, Hashable, Sendable {
     let connections: Int
 
     init(start: Date, end: Date, chain: String = "", entry: FlightPlace? = nil, exit: FlightPlace? = nil,
-         target: FlightPlace? = nil, uploadBytes: Int64 = 0, downloadBytes: Int64 = 0, connections: Int = 0) {
+         target: FlightPlace? = nil, uploadBytes: Int64 = 0, downloadBytes: Int64 = 0, connections: Int = 0,
+         matchKey: String? = nil) {
         self.start = start
         self.end = end
+        self.matchKey = matchKey
         self.chain = chain
         self.entry = entry
         self.exit = exit
@@ -463,13 +470,14 @@ struct FlightBucket: Decodable, Hashable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case start, end, chain, entry, exit, target, uploadBytes, downloadBytes, connections
+        case start, end, chain, entry, exit, target, uploadBytes, downloadBytes, connections, matchKey
     }
 
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         start = try values.decode(Date.self, forKey: .start)
         end = try values.decode(Date.self, forKey: .end)
+        matchKey = try values.decodeIfPresent(String.self, forKey: .matchKey)
         chain = try values.decodeIfPresent(String.self, forKey: .chain) ?? ""
         entry = try values.decodeIfPresent(FlightPlace.self, forKey: .entry)
         exit = try values.decodeIfPresent(FlightPlace.self, forKey: .exit)
@@ -539,10 +547,11 @@ struct FlightMapData: Decodable, Hashable, Sendable {
             let exit: FlightPlace?
             let target: FlightPlace?
         }
-        var rows: [Key: (upload: Int64, download: Int64, connections: Int, observed: Date)] = [:]
+        var rows: [Key: (upload: Int64, download: Int64, connections: Int, observed: Date, matchKey: String?)] = [:]
         for bucket in buckets where bucket.end > interval.start && bucket.start <= interval.end {
             let key = Key(chain: bucket.chain, entry: bucket.entry, exit: bucket.exit, target: bucket.target)
-            var value = rows[key] ?? (0, 0, 0, bucket.end)
+            var value = rows[key] ?? (0, 0, 0, bucket.end, bucket.matchKey)
+            if value.matchKey != bucket.matchKey { value.matchKey = nil }
             value.upload = Self.addBytes(value.upload, bucket.uploadBytes)
             value.download = Self.addBytes(value.download, bucket.downloadBytes)
             value.connections = Self.addCount(value.connections, bucket.connections)
@@ -553,7 +562,7 @@ struct FlightMapData: Decodable, Hashable, Sendable {
             FlightRoute(id: Self.routeID(key.chain, key.entry, key.exit, key.target), chain: key.chain,
                         entry: key.entry, exit: key.exit,
                         target: key.target, uploadBytes: value.upload, downloadBytes: value.download,
-                        activeConnections: value.connections, observedAt: value.observed)
+                        activeConnections: value.connections, observedAt: value.observed, matchKey: value.matchKey)
         }.sorted(by: Self.routeOrder)
     }
 

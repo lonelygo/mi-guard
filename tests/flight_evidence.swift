@@ -16,6 +16,7 @@ private enum FlightEvidenceTests {
         ])
 
         let context = try FlightEvidenceContext.decode(Data(fixture.utf8))
+        try checkMatchDetails(source)
         precondition(context.range == "live" && context.routing.destinations.count == 3)
         precondition(context.managedRoutes.first?.mode == "chain")
         precondition(context.managedRoutes.first?.current?.scope == "front")
@@ -67,6 +68,39 @@ private enum FlightEvidenceTests {
         controller.cancel()
         precondition(loader.tasks.last?.cancelled == true && controller.loadingRequest == nil)
         print("Flight evidence tests passed")
+    }
+
+    private static func checkMatchDetails(_ source: FlightEvidenceSource) throws {
+        let key = String(repeating: "a", count: 32)
+        let request = FlightEvidenceRequest(source: source, horizon: .today, group: nil, matchKey: key, matchPage: 1)
+        precondition(FlightEvidenceCommand.arguments(for: request) == [
+            "map-context", "--range", "day", "--match-route", key, "--match-page", "1",
+        ])
+        let rows = #"""
+        {"range":"day","matchHistory":{"enabled":true,"total":5,"pageSize":4,"connections":16,
+          "downloadBytes":320,"uploadBytes":80,"items":[
+           {"destination":"[2606:4700:4700::1111]:443","process":"Preview","network":"TCP","connections":2,
+            "first":"2026-12-24T01:12:00Z","last":"2026-12-24T02:20:00Z","downloadBytes":30,"uploadBytes":9},
+           {"destination":"","connections":0,"downloadBytes":3,"uploadBytes":2,
+            "first":"2026-12-24T02:16:00Z","last":"2026-12-24T02:16:00Z"}]}}
+        """#
+        let history = try FlightEvidenceContext.decode(Data(rows.utf8)).matchHistory!
+        precondition(history.bytes == 400 && history.total == 5 && history.connections == 16)
+        precondition(history.items?[0].source == "Preview · TCP" && history.items?[0].bytes == 39)
+        precondition(history.items?[1].owner == "进程未知" && history.items?[1].target == "目标未知")
+        let frame = #"""
+        {"online":false,"buckets":[
+        {"start":"2026-12-24T00:00:00Z","end":"2026-12-24T01:00:00Z","chain":"fallback","target":{"id":"NL","name":"NL"},"matchKey":"nl","downloadBytes":4},
+        {"start":"2026-12-24T01:00:00Z","end":"2026-12-24T02:00:00Z","chain":"fallback","target":{"id":"NL","name":"NL"},"matchKey":"nl","downloadBytes":5},
+        {"start":"2026-12-24T00:00:00Z","end":"2026-12-24T02:00:00Z","chain":"fallback","target":{"id":"DE","name":"DE"},"matchKey":"de","downloadBytes":6},
+        {"start":"2026-12-24T00:00:00Z","end":"2026-12-24T02:00:00Z","chain":"legacy"}]}
+        """#
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(secondsFromGMT: 0)!
+        let data = try FlightMapData.decodeLine(Data(frame.utf8))
+        let routes = data.routes(for: .today, now: history.items![0].last, calendar: calendar)
+        precondition(routes.count == 3 && routes[0].matchKey == "nl" && routes[0].bytes == 9)
+        precondition(routes[1].matchKey == "de" && routes[2].matchKey == nil)
     }
 
     private static let fixture = #"""

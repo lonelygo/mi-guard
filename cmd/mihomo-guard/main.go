@@ -172,7 +172,8 @@ func run(ctx context.Context, args []string) error {
 	var scores scoreOptions
 	var controls controlOptions
 	var stability stabilityOptions
-	var mapRange, mapGroup string
+	var mapRange, mapGroup, matchRoute string
+	var matchPage int
 	var mapAction mapActionOptions
 	switch cmd {
 	case "bench":
@@ -228,6 +229,8 @@ func run(ctx context.Context, args []string) error {
 	case "map-context":
 		fs.StringVar(&mapRange, "range", "live", "evidence range: live, day, week or month")
 		fs.StringVar(&mapGroup, "group", "", "exact configured managed group (optional)")
+		fs.StringVar(&matchRoute, "match-route", "", "read only the local MATCH details for a historical flight matchKey")
+		fs.IntVar(&matchPage, "match-page", 0, "zero-based page of historical MATCH details")
 	case "map-action":
 		fs.StringVar(&mapAction.op, "op", "plan", "operation: plan, quick, bench or select")
 		fs.StringVar(&mapAction.group, "g", "", "exact live selector or configured chain alias")
@@ -280,6 +283,12 @@ func run(ctx context.Context, args []string) error {
 		return writeExitMap(ctx, os.Stdout, path, atlas)
 	}
 	if cmd == "map-context" {
+		if matchRoute != "" || matchPage != 0 {
+			if mapGroup != "" {
+				return errors.New("--match-route cannot be combined with --group")
+			}
+			return writeMatchContext(ctx, os.Stdout, path, mapRange, matchRoute, matchPage, time.Now())
+		}
 		return writeMapContext(ctx, os.Stdout, path, mapRange, mapGroup, time.Now())
 	}
 	if cmd == "map-action" {
@@ -363,13 +372,18 @@ func run(ctx context.Context, args []string) error {
 			return errors.New("daemon needs at least one managed group")
 		}
 		return r.Store.WithLock(ctx, "daemon", func() error {
-			if !c.FlightMap.RecordHistory {
-				return r.Daemon(ctx)
-			}
 			collectorCtx, cancel := context.WithCancel(ctx)
+			expired := make(chan struct{})
+			go func() {
+				defer close(expired)
+				flight.MaintainMatchHistory(collectorCtx, r.Store, log)
+			}()
 			done := make(chan struct{})
 			go func() {
 				defer close(done)
+				if !c.FlightMap.RecordHistory {
+					return
+				}
 				monitor := flight.New(c, r.Core)
 				defer monitor.Close()
 				monitor.Record(collectorCtx, r.Store, log)
@@ -377,6 +391,7 @@ func run(ctx context.Context, args []string) error {
 			err := r.Daemon(ctx)
 			cancel()
 			<-done
+			<-expired
 			return err
 		})
 	case "bench":

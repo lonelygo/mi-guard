@@ -54,6 +54,11 @@ func TestControllerToFlightProjection(t *testing.T) {
 	}
 }
 
+func deltas(old, current snapshot, last, now time.Time) []history.RouteBucket {
+	rows, _ := (&Monitor{}).pollDeltas(old, current, last, now, nil)
+	return rows
+}
+
 func TestDeltasHaveAnObservedWindow(t *testing.T) {
 	now := time.Now()
 	start := now.Add(-time.Hour)
@@ -100,7 +105,7 @@ func TestOfflineFrameReadsHistoryWithoutReplayingOldTraffic(t *testing.T) {
 	} else if err != nil {
 		t.Fatal(err)
 	}
-	rows, err := routeHistory(ctx, store, at)
+	rows, err := m.routeHistory(ctx, store, at)
 	if err != nil || len(rows) != 1 || rows[0].DownloadBytes != 42 || rows[0].Entry == nil || rows[0].Exit != nil {
 		t.Fatalf("offline history mismatch %+v %v", rows, err)
 	}

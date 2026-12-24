@@ -7,7 +7,7 @@ import (
 )
 
 // TrafficConnection projects only fields used by the local map and its
-// optional foreground inspector.
+// foreground inspector and opt-in MATCH history.
 type TrafficConnection struct {
 	ID          string    `json:"id"`
 	Start       time.Time `json:"start"`

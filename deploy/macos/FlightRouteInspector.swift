@@ -178,7 +178,7 @@ struct FlightFocusOverlay: View {
                     Text("↑ \(FlightMapFormat.rate(route.recent?.up ?? 0, seconds: interval))")
                 }.font(.system(.body, design: .rounded).weight(.semibold)).monospacedDigit()
             }
-            Text("\(route.activeConnections) 条\(live ? "活跃连接" : "观测")  ·  累计 \(FlightMapFormat.bytes(route.bytes))")
+            Text("\(route.activeConnections) 条\(live ? "活跃连接" : "新增连接观测")  ·  累计 \(FlightMapFormat.bytes(route.bytes))")
                 .font(.caption.monospacedDigit()).flightSecondaryText()
             let room = ceiling - (route.hasProxy && route.observedExit != nil ? 22 : 0)
             if close == nil, let hosts = detail?.hosts, !hosts.isEmpty, let interval, room >= 225 {

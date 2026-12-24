@@ -388,7 +388,7 @@ func (s *Store) DecisionByID(ctx context.Context, id string) (Decision, error) {
 	return decodeDecision(document)
 }
 
-func (s *Store) addRouteBuckets(ctx context.Context, buckets []RouteBucket, sourceID string) error {
+func (s *Store) addRouteBuckets(ctx context.Context, buckets []RouteBucket, matches []matchRecord, sourceID string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -397,7 +397,13 @@ func (s *Store) addRouteBuckets(ctx context.Context, buckets []RouteBucket, sour
 		return err
 	}
 	defer C.sqlite3_close(db)
-	document, err := json.Marshal(buckets)
+	// Keep the legacy digest for polls with no detail. A replay with the
+	// same byte totals but different destinations must still conflict.
+	var payload any = buckets
+	if len(matches) > 0 {
+		payload = []any{buckets, matches}
+	}
+	document, err := json.Marshal(payload)
 	if err != nil {
 		return fmt.Errorf("encode route batch: %w", err)
 	}
@@ -449,6 +455,11 @@ func (s *Store) addRouteBuckets(ctx context.Context, buckets []RouteBucket, sour
 			if _, err := execChanged(db, query,
 				bucket.Start.UnixNano(), entry, bucket.Exit, bucket.RegionSource, bucket.Target, bucket.Chain,
 				bucket.DownloadBytes, bucket.UploadBytes, bucket.Connections); err != nil {
+				return err
+			}
+		}
+		if len(matches) > 0 {
+			if err := insertMatches(ctx, db, matches, s.now()); err != nil {
 				return err
 			}
 		}

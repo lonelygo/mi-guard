@@ -15,7 +15,15 @@ private enum FlightEvidenceRenderTests {
         let counter = directory.appendingPathComponent("calls")
         let script = """
         #!/bin/sh
-        printf 'x\\n' >> '\(counter.path)'
+        printf '%s\\n' "$*" >> '\(counter.path)'
+        case "$*" in
+        *--match-route*)
+        cat <<'JSON'
+        \(matchesFixture)
+        JSON
+        exit 0
+        ;;
+        esac
         cat <<'JSON'
         \(contextFixture)
         JSON
@@ -59,8 +67,60 @@ private enum FlightEvidenceRenderTests {
         let hoverCalls = try callCount(counter)
         precondition(hoverCalls == pinnedCalls) // hover never launches map-context
         hoverWindow.close()
+        try pinnedHistory(source, counter: counter)
         print("Flight evidence render tests passed")
     }
+
+    @MainActor private static func pinnedHistory(_ source: FlightEvidenceSource, counter: URL) throws {
+        let key = String(repeating: "a", count: 32)
+        let route = FlightRoute(id: "SG-NL", chain: "🐟 漏网之鱼 → 🚀 节点选择 → 🇸🇬 狮城节点 → RL 🇸🇬 新加坡-SG1",
+                                entry: FlightPlace(id: "SG", name: "SG", countryCode: "SG", latitude: nil, longitude: nil),
+                                target: FlightPlace(id: "NL", name: "NL", countryCode: "NL", latitude: nil, longitude: nil),
+                                uploadBytes: 101_132, downloadBytes: 6_250_000, activeConnections: 165, matchKey: key)
+        let size = CGSize(width: 400, height: 640)
+        let card = FlightFocusOverlay(route: route, detail: nil, interval: nil, live: false,
+                                      point: nil, available: size, top: 15, trailing: 0, close: {},
+                                      evidenceSource: source, horizon: .today)
+            .background(FlightAppearancePalette.background)
+            .environment(\.flightUsesDracula, true)
+            .preferredColorScheme(.dark)
+        let window = makeWindow(card, size: size)
+        defer { window.close() }
+        let view = window.contentView!
+        view.appearance = NSAppearance(named: .darkAqua)
+        let end = Date().addingTimeInterval(3)
+        repeat {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.04))
+            view.layoutSubtreeIfNeeded()
+        } while (try? callCount(counter)) != 3 && Date() < end
+        RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+        let calls = try String(contentsOf: counter, encoding: .utf8)
+        precondition(calls.contains("--range day --match-route \(key) --match-page 0"), calls)
+        precondition(!calls.contains("example") && !calls.contains("SG1"), calls)
+        if let index = CommandLine.arguments.firstIndex(of: "--history-preview") {
+            guard let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { throw CocoaError(.fileReadCorruptFile) }
+            view.cacheDisplay(in: view.bounds, to: bitmap)
+            try bitmap.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: CommandLine.arguments[index+1]))
+        }
+        if CommandLine.arguments.contains("--ocr") {
+            let text = try recognizedText(in: view)
+            precondition(text.contains("MATCH") && text.contains("media.example") && text.contains("Preview"), text)
+        }
+    }
+
+    private static let matchesFixture = #"""
+    {"range":"day","matchHistory":{"enabled":true,"total":6,"pageSize":4,
+    "connections":121,"downloadBytes":4905000,"uploadBytes":57300,"items":[
+      {"destination":"media.example:443","resolved":"203.0.113.17:443","application":"Preview","process":"Helper",
+       "network":"TCP","connections":73,"first":"2026-12-24T01:01:00Z","last":"2026-12-24T08:02:00Z","downloadBytes":3570000,"uploadBytes":19000},
+      {"destination":"sync.example:443","application":"Demo","network":"UDP","connections":25,
+       "first":"2026-12-24T02:14:00Z","last":"2026-12-24T06:51:00Z","downloadBytes":886000,"uploadBytes":22000},
+      {"destination":"[2001:db8:1:2:3:4:abcd:ef01]:8443","process":"helperd","network":"TCP","connections":16,
+       "first":"2026-12-24T00:22:00Z","last":"2026-12-24T03:45:00Z","downloadBytes":340000,"uploadBytes":12900},
+      {"destination":"203.0.113.53:443","network":"TCP","connections":4,
+       "first":"2026-12-24T01:31:00Z","last":"2026-12-24T02:16:00Z","downloadBytes":98000,"uploadBytes":2300}
+    ]}}
+    """#
 
     @MainActor private static func makeWindow<V: View>(_ view: V, size: CGSize) -> NSWindow {
         let window = NSWindow(contentRect: CGRect(origin: .zero, size: size),

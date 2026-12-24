@@ -36,9 +36,13 @@ func (s *Store) DecisionByID(context.Context, string) (Decision, error) {
 	}
 	return Decision{}, ErrAnalyticsUnavailable
 }
-func (s *Store) addRouteBuckets(context.Context, []RouteBucket, string) error {
+func (s *Store) addRouteBuckets(context.Context, []RouteBucket, []matchRecord, string) error {
 	return ErrAnalyticsUnavailable
 }
+func (s *Store) MatchHistory(context.Context, string, time.Time, time.Time, int, int) (MatchPage, error) {
+	return MatchPage{}, ErrAnalyticsUnavailable
+}
+func (s *Store) PruneMatchHistory(context.Context) error { return nil }
 func (s *Store) routeBuckets(context.Context, time.Time, time.Time, RouteInterval) ([]RouteBucket, error) {
 	if _, err := os.Stat(s.analyticsPath()); errors.Is(err, os.ErrNotExist) {
 		return nil, nil

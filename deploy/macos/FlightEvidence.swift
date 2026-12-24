@@ -15,6 +15,8 @@ struct FlightEvidenceRequest: Hashable, Sendable {
     let source: FlightEvidenceSource
     let horizon: FlightHorizon
     let group: String?
+    var matchKey: String? = nil
+    var matchPage: Int = 0
 
     var range: String { horizon == .today ? "day" : horizon.rawValue }
 }
@@ -26,7 +28,9 @@ enum FlightEvidenceCommand {
             arguments += ["-c", configURL.path]
         }
         arguments += ["--range", request.range]
-        if let group = request.group, !group.isEmpty {
+        if let key = request.matchKey {
+            arguments += ["--match-route", key, "--match-page", String(request.matchPage)]
+        } else if let group = request.group, !group.isEmpty {
             arguments += ["--group", group]
         }
         return arguments
@@ -163,6 +167,7 @@ struct FlightEvidenceContext: Decodable, Hashable, Sendable {
     let managedRoutes: [ManagedRoute]
     let decisions: Decisions
     let missing: [Missing]
+    let matchHistory: FlightMatchHistory?
 
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
@@ -173,10 +178,11 @@ struct FlightEvidenceContext: Decodable, Hashable, Sendable {
         managedRoutes = try values.decodeIfPresent([ManagedRoute].self, forKey: .managedRoutes) ?? []
         decisions = try values.decodeIfPresent(Decisions.self, forKey: .decisions) ?? Decisions()
         missing = try values.decodeIfPresent([Missing].self, forKey: .missing) ?? []
+        matchHistory = try values.decodeIfPresent(FlightMatchHistory.self, forKey: .matchHistory)
     }
 
     private enum CodingKeys: String, CodingKey {
-        case generatedAt, range, period, routing, managedRoutes, decisions, missing
+        case generatedAt, range, period, routing, managedRoutes, decisions, missing, matchHistory
     }
 
     static func decode(_ data: Data) throws -> FlightEvidenceContext {
@@ -381,6 +387,7 @@ final class FlightEvidenceController: ObservableObject {
         loadingRequest = nil
         switch result {
         case let .success(context):
+            if request.matchKey != nil { cache.removeAll() }
             cache[request] = context
             error = nil
             revision += 1
