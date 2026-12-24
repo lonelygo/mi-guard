@@ -6,9 +6,46 @@ import (
 	"context"
 	"errors"
 	"os"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
+
+func TestSingleRecoveryClaimAcrossManualAndScheduledProbes(t *testing.T) {
+	store := testStore(t, 2)
+	ctx := context.Background()
+	loss := store.now().Add(-time.Hour)
+	// Initialize the history as a real, already recorded loss would.
+	if err := store.RecordStability(ctx, StabilityEvent{
+		Group: "Stable", Node: "node", Kind: StabilityIdle, At: loss, End: loss.Add(time.Minute),
+		Outcome: "closed", Target: "a.example", RequestedMS: 75000, IdleMS: 50000,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	var total atomic.Int32
+	for range 4 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			claimed, err := store.ClaimStabilityRecovery(ctx, "idle-test", loss)
+			if err != nil {
+				t.Error(err)
+			}
+			if claimed {
+				total.Add(1)
+			}
+		}()
+	}
+	wg.Wait()
+	if total.Load() != 1 {
+		t.Fatalf("claims %d", total.Load())
+	}
+	if claimed, err := store.ClaimStabilityRecovery(ctx, "idle-test", loss.Add(time.Minute)); err != nil || !claimed {
+		t.Fatal("new incident", err)
+	}
+}
 
 func TestStabilityRetryAttributionAndRetention(t *testing.T) {
 	ctx := context.Background()
@@ -59,10 +96,18 @@ func TestStabilityRetryAttributionAndRetention(t *testing.T) {
 	trace := from.Add(-time.Minute)
 	idle := StabilityEvent{Kind: StabilityIdle, At: from, End: from.Add(50 * time.Second), Group: "US", Node: "node", IP: "1.1.1.1", TraceAt: &trace, RequestedMS: 75000, IdleMS: 50000, Target: "example.org", Outcome: "closed"}
 	save(idle)
+	got, err := s.StabilityProbes(ctx, from, now)
+	if err != nil || len(got) != 1 || got[0].Kind != "idle" {
+		t.Fatal(got, err)
+	}
 	if len(load()) != 3 {
 		t.Fatal(load())
 	}
 	for _, bad := range []func(*StabilityEvent){
+		func(x *StabilityEvent) { x.RoundID = "not a complete round" },
+		func(x *StabilityEvent) { x.EntryIP = "192.168.0.1" },
+		func(x *StabilityEvent) { x.EntryCountry = "US" },
+		func(x *StabilityEvent) { x.TraceCountry = "content" },
 		func(x *StabilityEvent) { x.Target = "user:secret@example.org" },
 		func(x *StabilityEvent) { x.Outcome = "sensitive payload" },
 		func(x *StabilityEvent) { x.TraceAt = nil },

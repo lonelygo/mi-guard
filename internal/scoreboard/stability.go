@@ -1,8 +1,9 @@
 package scoreboard
 
 import (
-	"github.com/lonelygo/mi-guard/internal/history"
 	"slices"
+
+	"github.com/lonelygo/mi-guard/internal/history"
 )
 
 // Active probes and passive observations have different denominators.
@@ -16,6 +17,42 @@ type Stability struct {
 	Incidents    int                      `json:"incidents"`
 	Attempts     int                      `json:"attempts"`
 	Recent       []history.StabilityEvent `json:"recent"`
+	Targets      []TargetStats            `json:"targets,omitempty"`
+}
+
+// Keep one representative measurement per target and mode. The bounded
+// Recent list may otherwise hide a rare PING comparison or older target.
+type TargetStats struct {
+	Latest  history.StabilityEvent `json:"latest"`
+	OK      int                    `json:"ok"`
+	Lost    int                    `json:"lost"`
+	Unknown int                    `json:"unknown"`
+}
+
+func (x *Stability) observeTarget(e history.StabilityEvent) {
+	if e.Kind == history.StabilityApp || e.Target == "" {
+		return
+	}
+	i := slices.IndexFunc(x.Targets, func(t TargetStats) bool {
+		return t.Latest.Kind == e.Kind && t.Latest.Target == e.Target &&
+			t.Latest.RequestedMS == e.RequestedMS && t.Latest.PingMS == e.PingMS
+	})
+	if i < 0 {
+		i = len(x.Targets)
+		x.Targets = append(x.Targets, TargetStats{Latest: e})
+	}
+	t := &x.Targets[i]
+	if e.At.After(t.Latest.At) {
+		t.Latest = e
+	}
+	switch {
+	case e.Outcome == "ok":
+		t.OK++
+	case e.Disconnected():
+		t.Lost++
+	default:
+		t.Unknown++
+	}
 }
 
 func observeStability(dest **Stability, e history.StabilityEvent) {
@@ -33,7 +70,7 @@ func observeStability(dest **Stability, e history.StabilityEvent) {
 		} else {
 			x.PingOK++
 		}
-	case (e.Outcome == "closed" || e.Outcome == "tls_record") && e.IdleMS > 0:
+	case e.Disconnected():
 		if e.Kind == history.StabilityIdle {
 			x.IdleLost++
 		} else {

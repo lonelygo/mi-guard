@@ -10,6 +10,8 @@ struct ExitScoreBoard: Decodable, Sendable {
 }
 
 struct ExitScoreGroup: Decodable, Identifiable, Sendable {
+    var scheduled: Bool? = nil
+    var rounds: [StabilityRound]? = nil
     let name, path, chain, target, current: String
     let live, canSurvey: Bool
     let recentIPs, matchingIPs, switches, same, changed, unverified, drifts: Int
@@ -31,6 +33,7 @@ struct ExitScoreGroup: Decodable, Identifiable, Sendable {
 }
 
 struct ExitScoreRow: Decodable, Identifiable, Sendable {
+    var review: StabilityReview? = nil
     let name, status: String
     let present: Bool
     let stability: ScoreStability?
@@ -69,6 +72,7 @@ struct ExitScoreRow: Decodable, Identifiable, Sendable {
 }
 
 struct ScoreStability: Decodable, Sendable {
+    var targets: [StabilityTarget]? = nil
     let idleOK, idleLost, pingOK, pingLost, inconclusive, incidents, attempts: Int
     let recent: [StabilityReading]
 
@@ -91,10 +95,31 @@ struct StabilityReading: Decodable, Sendable {
     let requestedMs, idleMs, pingMs, attempts: Int?
     let errors: [String: Int]?
     let transport: String?
+    var group, roundID, traceCountry, entryIP, entryCountry: String?
+    var roundAt: Date?
+    var roundSize, targetCount: Int?
 
     enum CodingKeys: String, CodingKey {
         case at, kind, node, ip, target, outcome, traceAt, requestedMs, idleMs, pingMs, attempts, errors
+        case group, roundID, roundAt, roundSize, targetCount, traceCountry, entryIP, entryCountry
         case transport = "protocol"
+    }
+
+    var disconnected: Bool {
+        (outcome == "closed" || outcome == "tls_record") && (idleMs ?? 0) > 0
+    }
+
+    var observedPath: String {
+        var items = [String]()
+        if let entryIP {
+            items.append("接入 " + [entryCountry, entryIP].compactMap { $0 }.joined(separator: " "))
+        }
+        if let ip, let traceAt {
+            let version = ip.contains(":") ? "IPv6" : "IPv4"
+            items.append("Trace " + [traceCountry, version, ip, traceAt.formatted(.dateTime.hour().minute().second())]
+                .compactMap { $0 }.joined(separator: " "))
+        }
+        return items.joined(separator: "   ·   ")
     }
 
     var summary: String {
@@ -109,7 +134,7 @@ struct StabilityReading: Decodable, Sendable {
         switch outcome {
         case "ok": verdict = "通过"
         case "closed": verdict = "连接关闭"
-        case "tls_record": verdict = "TLS 记录错误"
+        case "tls_record": verdict = disconnected ? "TLS 记录错误" : "TLS 建连错误，未判定"
         case "timeout": verdict = "超时，未判定"
         case "unsupported": verdict = "目标不支持静默测量"
         case "budget": verdict = "达到探测上限"
@@ -120,6 +145,111 @@ struct StabilityReading: Decodable, Sendable {
         }
         let mode = kind == "ping" ? "每 \((pingMs ?? 0) / 1000) s 保活" : "静默"
         return "\(mode) \(duration) / \((requestedMs ?? 0) / 1000) s · \(verdict)"
+    }
+}
+
+struct StabilityReview: Decodable, Sendable {
+    let routeID, state: String
+    let lastAt: Date
+    let lastLoss: Date?
+    let lossMs: Int?
+    let streak: Int
+
+    var label: String {
+        switch state {
+        case "lost": return "实测断开"
+        case "observed": return "通过 · 不计轮"
+        case "recovered": return "恢复待复核"
+        case "passed": return "连续通过"
+        case "passing": return lastLoss == nil ? "静默通过" : "恢复观察中"
+        default: return "未判定"
+        }
+    }
+}
+
+struct StabilityReport: Decodable, Sendable {
+    let readings: [StabilityReading]
+    let warning: String?
+}
+
+struct StabilityRound: Decodable, Sendable, Identifiable {
+    let id, kind: String
+    let at: Date
+    let expected: Int
+    let readings: [StabilityReading]
+
+    // The returned batch belongs to this exact operation. Keep it visible
+    // during the ledger reload, even if a scheduled probe finishes too.
+    init?(manual rows: [StabilityReading], group: String, ping: Int) {
+        let mode = ping > 0 ? "ping" : "idle"
+        guard let first = rows.first, let batch = first.roundID, !batch.isEmpty, rows.allSatisfy({
+            $0.kind == mode && $0.group == group && $0.roundID == batch && ($0.pingMs ?? 0) == ping * 1000
+        }) else { return nil }
+        id = batch
+        kind = mode
+        at = first.roundAt ?? rows.map(\.at).min() ?? first.at
+        expected = max(first.roundSize ?? rows.count, first.targetCount ?? 0)
+        readings = rows
+    }
+}
+
+struct StabilityTarget: Decodable, Sendable {
+    let latest: StabilityReading
+    let ok, lost, unknown: Int
+
+    init(_ event: StabilityReading) {
+        latest = event
+        ok = event.outcome == "ok" ? 1 : 0
+        lost = event.disconnected ? 1 : 0
+        unknown = 1 - ok - lost
+    }
+}
+
+enum StabilityScope: String, CaseIterable {
+    case latest = "本轮", previous = "上一轮", period = "时段汇总"
+}
+
+struct StabilityMatrix {
+    let idle, ping: StabilityRound?
+    let scope: StabilityScope
+    let hasPrevious: Bool
+    let rows: [Line]
+
+    struct Line: Identifiable {
+        let node: ExitScoreRow
+        let idle, ping: [StabilityTarget]
+        var id: String { node.name }
+        var policy: String { node.probeOnly == true ? "配置排除 · 仅探测" : "未配置排除" }
+    }
+
+    init(group: ExitScoreGroup, scope requested: StabilityScope, manual: StabilityRound? = nil) {
+        var rounds = group.rounds ?? []
+        if let manual {
+            rounds.removeAll { $0.kind == manual.kind && ($0.id == manual.id || $0.at > manual.at) }
+            rounds.insert(manual, at: 0)
+        }
+        let silent = rounds.filter { $0.kind == "idle" }, kept = rounds.filter { $0.kind == "ping" }
+        hasPrevious = silent.count > 1 || kept.count > 1
+        let mode: StabilityScope = rounds.isEmpty ? .period : (requested == .previous && !hasPrevious ? .latest : requested)
+        scope = mode
+        let index = mode == .previous ? 1 : 0
+        let a = mode == .period ? nil : silent.dropFirst(index).first
+        let b = mode == .period ? nil : kept.dropFirst(index).first
+        idle = a
+        ping = b
+        let byNode = Dictionary(grouping: (a?.readings ?? []) + (b?.readings ?? []), by: { $0.node ?? "" })
+        rows = group.nodes.map { node in
+            let targets: [StabilityTarget]
+            if mode == .period {
+                targets = node.stability?.targets ?? (node.stability?.recent ?? [])
+                    .filter { $0.kind != "antigravity" }.map(StabilityTarget.init)
+            } else {
+                targets = (byNode[node.name] ?? []).map(StabilityTarget.init)
+            }
+            let sorted = targets.sorted { ($0.latest.target ?? "") < ($1.latest.target ?? "") }
+            return Line(node: node, idle: sorted.filter { $0.latest.kind == "idle" },
+                        ping: sorted.filter { $0.latest.kind == "ping" })
+        }.sorted { $0.id.localizedStandardCompare($1.id) == .orderedAscending }
     }
 }
 

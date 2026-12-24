@@ -112,6 +112,8 @@ private struct NotificationRecordCard: View {
                         Button(action: openDestination) {
                             if record.kind == "exit" {
                                 Label("在地图查看此次变更", systemImage: "map")
+                            } else if record.kind == "stability" {
+                                Label("在长连接中复核节点", systemImage: "waveform.path.ecg")
                             } else {
                                 Label("查看此次线路选用", systemImage: "arrow.triangle.branch")
                             }
@@ -136,6 +138,7 @@ private struct NotificationRecordCard: View {
         switch record.kind {
         case "switch": return "arrow.triangle.branch"
         case "exit": return "arrow.left.arrow.right.circle"
+        case "stability": return "waveform.path.ecg"
         case "region": return "globe"
         case "summary": return "checkmark.circle"
         default: return "bell"

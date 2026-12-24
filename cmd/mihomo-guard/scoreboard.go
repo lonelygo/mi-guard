@@ -117,7 +117,15 @@ func writeScoreboard(ctx context.Context, w io.Writer, path string, o scoreOptio
 	in.Stability, err = store.Stability(ctx, in.From, in.Until)
 	if err != nil {
 		warnings = append(warnings, "未能读取长连接与应用异常记录。")
+	} else if start := in.Until.Add(-history.ScoreRetention); start.Before(in.From) {
+		older, readErr := store.StabilityProbes(ctx, start, in.From)
+		if readErr != nil {
+			warnings = append(warnings, "未能补充早期静默轮次，连续通过次数可能不完整。")
+		} else {
+			in.Stability = append(in.Stability, older...)
+		}
 	}
+	locateStabilityEntries(cfg, in.Stability)
 	locateEntries(cfg, in.History.Events, nil)
 	board := scoreboard.Build(in)
 	board.Warnings = warnings

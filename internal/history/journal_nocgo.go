@@ -55,8 +55,17 @@ func (s *Store) LatestExits(context.Context) ([]ExitObservation, error) {
 func (s *Store) RecordExitFrom(context.Context, ExitObservation, string) error {
 	return ErrAnalyticsUnavailable
 }
+func (s *Store) ClaimStabilityRecovery(context.Context, string, time.Time) (bool, error) {
+	return false, ErrAnalyticsUnavailable
+}
+func (s *Store) RetryStabilityRecovery(context.Context, string, time.Time) error {
+	return ErrAnalyticsUnavailable
+}
 func (s *Store) RecordStability(context.Context, StabilityEvent) error {
 	return ErrAnalyticsUnavailable
+}
+func (s *Store) StabilityProbes(context.Context, time.Time, time.Time) ([]StabilityEvent, error) {
+	return nil, ErrAnalyticsUnavailable
 }
 func (s *Store) Stability(context.Context, time.Time, time.Time) ([]StabilityEvent, error) {
 	return nil, ErrAnalyticsUnavailable

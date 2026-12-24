@@ -199,6 +199,7 @@ func run(ctx context.Context, args []string) error {
 		fs.StringVar(&stability.node, "node", "", "one exact direct member, including observation-only nodes")
 		fs.IntVar(&stability.days, "days", 7, "history window in days, 1 to 93")
 		fs.BoolVar(&stability.probe, "probe", false, "test via the isolated selector (uses quota, no production change)")
+		fs.BoolVar(&stability.report, "report", false, "with --probe, return a dashboard report with partial results and a diagnostic")
 		fs.DurationVar(&stability.ping, "ping-interval", 0, "override periodic HTTP/2 PING interval for this test (0 for silent)")
 	case "status":
 		fs.BoolVar(&live, "probe", false, "also probe managed live-path liveness and configured geography")

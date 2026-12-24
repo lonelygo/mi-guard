@@ -248,19 +248,10 @@ final class FlightEvidenceSubprocessLoader: FlightEvidenceLoading {
         let token = FlightEvidenceProcess(process: process)
         try process.run()
         DispatchQueue.global(qos: .userInitiated).async {
-            let errorGroup = DispatchGroup()
-            let errorBuffer = FlightEvidenceBuffer()
-            errorGroup.enter()
-            DispatchQueue.global(qos: .utility).async {
-                errorBuffer.replace(with: stderr.fileHandleForReading.readDataToEndOfFile())
-                errorGroup.leave()
-            }
-            let output = stdout.fileHandleForReading.readDataToEndOfFile()
-            process.waitUntilExit()
-            errorGroup.wait()
+            let (output, diagnostics) = readHelperOutput(process, stdout: stdout, stderr: stderr)
             guard !token.isCancelled else { return }
             if process.terminationStatus != 0 {
-                let detail = String(data: errorBuffer.value, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                let detail = String(data: diagnostics, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                 completion(.failure(FlightEvidenceError.failed(process.terminationStatus, detail)))
             } else if output.isEmpty {
                 completion(.failure(FlightEvidenceError.empty))
@@ -272,7 +263,23 @@ final class FlightEvidenceSubprocessLoader: FlightEvidenceLoading {
     }
 }
 
-private final class FlightEvidenceBuffer {
+// A probe can log a notification while the same process emits a JSON
+// result. Drain both descriptors concurrently, keeping diagnostics separate.
+func readHelperOutput(_ process: Process, stdout: Pipe, stderr: Pipe) -> (Data, Data) {
+    let errorGroup = DispatchGroup()
+    let errorBuffer = HelperDiagnosticBuffer()
+    errorGroup.enter()
+    DispatchQueue.global(qos: .utility).async {
+        errorBuffer.replace(with: stderr.fileHandleForReading.readDataToEndOfFile())
+        errorGroup.leave()
+    }
+    let output = stdout.fileHandleForReading.readDataToEndOfFile()
+    process.waitUntilExit()
+    errorGroup.wait()
+    return (output, errorBuffer.value)
+}
+
+private final class HelperDiagnosticBuffer {
     private let lock = NSLock()
     private var data = Data()
 

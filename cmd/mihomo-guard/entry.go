@@ -15,6 +15,19 @@ type entryLocation struct {
 	Streams int    `json:"streams"`
 }
 
+func locateStabilityEntries(cfg config.Config, rows []history.StabilityEvent) {
+	var ips []string
+	for i := range rows {
+		if rows[i].EntryIP != "" {
+			ips = append(ips, rows[i].EntryIP)
+		}
+	}
+	regions := flight.EntryCountries(cfg, ips)
+	for i := range rows {
+		rows[i].EntryCountry = regions[rows[i].EntryIP]
+	}
+}
+
 // Trace and download peers come from separate verified connections. Only
 // share the offline IP lookup across them, never the address itself.
 func locateEntries(cfg config.Config, events []history.ScoreEvent, samples []model.Sample, readings ...*dashboardReading) map[string]string {

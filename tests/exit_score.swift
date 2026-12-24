@@ -29,6 +29,7 @@ struct ExitScoreTests {
                                                         from: JSONSerialization.data(withJSONObject: json))
         }
         let group = try decode()
+        try testRoundMatrix(group)
         precondition(group.nodes[0].score == "75.0%" && group.nodes[1].score == "—")
         precondition(group.nodes[1].related.isEmpty && group.nodes[1].unknown == 1)
         let copy = ExitScoreExport.proxies(group, selection: [node, "=bad"])!
@@ -57,6 +58,39 @@ struct ExitScoreTests {
         precondition(ipRows.count == 2 && ipRows[0].count == ipRows[1].count)
         precondition(ipRows[0].contains("公网 IP") && !ipRows[0].contains("心跳失败"))
         precondition(ipRows[1].contains("1.1.1.1") && ipRows[1].contains("'=bad | " + node))
+    }
+
+    static func testRoundMatrix(_ fixture: ExitScoreGroup) throws {
+        var group = fixture
+        precondition(StabilityMatrix(group: group, scope: .latest).scope == .period)
+        let json = """
+        [{"id":"last","kind":"idle","at":"2026-12-23T10:00:00Z","expected":2,
+          "readings":[{"at":"2026-12-23T10:00:20Z","node":"=bad","roundID":"last","kind":"idle","target":"b.test",
+                       "entryIP":"198.51.100.2","entryCountry":"SG","ip":"2001:db8::1","traceCountry":"US",
+                       "traceAt":"2026-12-23T09:55:10Z","outcome":"closed","idleMs":50120,"targetCount":2,"roundSize":2,"roundAt":"2026-12-23T10:00:00Z"}]},
+         {"id":"control","kind":"ping","at":"2026-12-23T09:00:00Z","expected":1,
+          "readings":[{"at":"2026-12-23T09:00:00Z","node":"=bad","kind":"ping","outcome":"ok","pingMs":20000}]},
+         {"id":"before","kind":"idle","at":"2026-12-23T08:00:00Z","expected":1,
+          "readings":[{"at":"2026-12-23T08:00:00Z","node":"=bad","kind":"idle","outcome":"timeout"}]}]
+        """
+        group.rounds = try DashboardSnapshot.decoder.decode([StabilityRound].self, from: Data(json.utf8))
+        let latest = StabilityMatrix(group: group, scope: .latest)
+        let row = latest.rows.first { $0.id == "=bad" }!
+        precondition(latest.hasPrevious && row.idle[0].lost == 1 && row.ping[0].ok == 1)
+        let detail = row.idle[0].latest.observedPath
+        precondition(detail.contains("接入 SG 198.51.100.2") && detail.contains("US IPv6 2001:db8::1"))
+        let prev = StabilityMatrix(group: group, scope: .previous)
+        precondition(prev.idle?.id == "before" && prev.ping == nil && prev.rows.first { $0.id == "=bad" }?.idle.first?.unknown == 1)
+        var first = row.idle[0].latest
+        first.group = group.name
+        let exact = StabilityRound(manual: [first], group: group.name, ping: 0)
+        precondition(exact?.expected == 2 && StabilityRound(manual: [first], group: "Other", ping: 0) == nil)
+        precondition(StabilityRound(manual: [first], group: group.name, ping: 20) == nil)
+        var next = first
+        next.roundID = "foreign"
+        precondition(StabilityRound(manual: [first, next], group: group.name, ping: 0) == nil)
+        precondition(StabilityMatrix(group: group, scope: .previous, manual: exact).idle?.id == "before")
+        precondition(StabilityMatrix(group: group, scope: .period).rows.allSatisfy { $0.idle.isEmpty && $0.ping.isEmpty })
     }
 
     static func row(_ name: String, present: Bool, valid: Int) -> [String: Any] {

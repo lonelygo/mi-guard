@@ -5,14 +5,13 @@ private typealias ScoreState<Value> = SwiftUI.State<Value>
 struct ExitScoreView: View {
     @ObservedObject var controller: ExitScoreController
     let source: ExitProbeSource
-    @ScoreState private var groupID = ""
     @ScoreState private var survey: ExitScoreGroup?
     @ScoreState private var pendingPing: Int?
     @ScoreState private var showHelp = false
 
     private var group: ExitScoreGroup? {
         guard let groups = controller.board?.groups else { return nil }
-        return groups.first { $0.id == groupID } ?? groups.first
+        return groups.first { $0.id == controller.groupID } ?? groups.first
     }
 
     var body: some View {
@@ -30,9 +29,9 @@ struct ExitScoreView: View {
                     Text(verbatim: report).font(.callout).flightSecondaryText()
                 }
                 if group.path != "final" && board.idleSeconds != nil {
-                    connectionStatus(board)
+                    connectionStatus(board, group)
                 }
-                ExitScoreContent(board: board, group: group, busy: controller.loading || controller.errorText != nil)
+                ExitScoreContent(board: board, group: group, controller: controller)
                     .id(group.id)
             } else {
                 Spacer()
@@ -92,7 +91,7 @@ struct ExitScoreView: View {
                         Button("保活对照 · 每 \(ping) 秒 PING") { pendingPing = ping; survey = group }
                     }
                 } label: {
-                    Label("长连接", systemImage: "waveform.path.ecg")
+                    Label("长连接测试", systemImage: "waveform.path.ecg")
                 }
                 .fixedSize().disabled(!group.live || controller.loading || controller.errorText != nil)
                 .help("使用隔离测速组，检查整组节点，包括仅探测的成员")
@@ -104,7 +103,7 @@ struct ExitScoreView: View {
 
     private func filters(_ board: ExitScoreBoard, _ group: ExitScoreGroup) -> some View {
         HStack(spacing: 12) {
-            Picker("线路", selection: Binding(get: { group.id }, set: { groupID = $0 })) {
+            Picker("线路", selection: Binding(get: { group.id }, set: { controller.selectGroup($0) })) {
                 ForEach(board.groups) { g in Text(verbatim: g.title).tag(g.id) }
             }
             .labelsHidden().frame(maxWidth: 310, alignment: .leading)
@@ -118,11 +117,11 @@ struct ExitScoreView: View {
         .disabled(controller.surveying)
     }
 
-    private func connectionStatus(_ board: ExitScoreBoard) -> some View {
+    private func connectionStatus(_ board: ExitScoreBoard, _ group: ExitScoreGroup) -> some View {
         HStack(spacing: 10) {
-            let interval = board.intervalSeconds ?? 0
+            let interval = group.scheduled == false ? 0 : board.intervalSeconds ?? 0
             let cadence = interval % 3600 == 0 ? "\(interval / 3600) 小时" : DashboardFormat.duration(Double(interval))
-            Label(interval == 0 ? "长连接 · 仅手动" : "长连接 · 每 " + cadence,
+            Label(interval == 0 ? "本组长连接 · 仅手动" : "本组长连接 · 每 " + cadence,
                   systemImage: "waveform.path.ecg")
             Text(board.appWatch == true ? "Antigravity 观测已配置" : "Antigravity 观测关闭")
             if let s = board.unattributed {
@@ -142,15 +141,12 @@ struct ExitScoreView: View {
             Text("近期出口按当前成员在过去 24 小时内最后测得的 IP 去重。已过期和历史成员不计入。综合顺序优先列出最近符合且本期无错区的节点，再按有结果的天数和带宽排列。")
             Text("心跳按 15 分钟汇总，起点处不足一格的记录略去。带宽和延迟取同测法完整扫描中位数，链路最终出口不借用前置测速。")
             Text("静默测试只在起止发送 HTTP/2 PING，保活对照会周期发送。应用异常按重试组计数，缺少成功请求总数，不能推算失败率。长连接诊断不参与自动选线。")
+            Text("长连接的两列分别展示各自最近两轮。时段汇总按上方周期统计。仅探测来自配置，连续三轮完整静默通过可提示复核，仍由你决定是否解除排除。")
             Text("事件旁的 IP 取自事件前 30 分钟内同组同节点的直出 Trace，仅供关联排查。")
             Text("旧版仅保留最后的出口快照和部分决策。无地址的 Google 记录只计入节点，无法追溯当时的 IP。")
             Text("勾选直出节点可复制 Mihomo 的 proxies 名单，粘贴前请核对 Nikki 中的实际节点名。不会写入路由器。")
         }.font(.callout).frame(width: 340, alignment: .leading).padding(18)
     }
-}
-
-private enum ScoreTab: String, CaseIterable {
-    case nodes = "节点", addresses = "公网 IP", switches = "换线"
 }
 
 private enum ScoreSort: String, CaseIterable {
@@ -160,8 +156,9 @@ private enum ScoreSort: String, CaseIterable {
 private struct ExitScoreContent: View {
     let board: ExitScoreBoard
     let group: ExitScoreGroup
-    let busy: Bool
-    @ScoreState private var tab = ScoreTab.nodes
+    @ObservedObject var controller: ExitScoreController
+    private var tab: ScoreTab { controller.tab }
+    private var busy: Bool { controller.loading || controller.errorText != nil }
     @ScoreState private var sort = ScoreSort.normal
     @ScoreState private var selected = Set<String>()
     @ScoreState private var copied = ""
@@ -182,13 +179,17 @@ private struct ExitScoreContent: View {
 
     var body: some View {
         VStack(spacing: 12) {
-            summary
+            if tab != .stability { summary }
             HStack(spacing: 12) {
-                Picker("查看", selection: $tab) {
-                    ForEach(ScoreTab.allCases, id: \.self) { choice in Text(choice.rawValue).tag(choice) }
-                }.labelsHidden().pickerStyle(.segmented).frame(width: 228, alignment: .leading)
+                Picker("查看", selection: $controller.tab) {
+                    ForEach(ScoreTab.allCases, id: \.self) { choice in
+                        if choice != .stability || group.path != "final" { Text(choice.rawValue).tag(choice) }
+                    }
+                }.labelsHidden().pickerStyle(.segmented).frame(width: group.path == "final" ? 216 : 288, alignment: .leading)
                 Spacer()
-                if tab != .switches {
+                if tab == .stability {
+                    StabilityScopePicker(group: group, controller: controller)
+                } else if tab != .switches {
                     Picker("排序", selection: $sort) {
                         ForEach(ScoreSort.allCases, id: \.self) { order in
                             if (!isIP && group.path != "final") || (order != .speed && order != .delay) {
@@ -197,7 +198,7 @@ private struct ExitScoreContent: View {
                         }
                     }.labelsHidden().frame(width: 118)
                 }
-                if tab != .switches {
+                if tab == .nodes || tab == .addresses {
                     Button {
                         copy(ExitScoreExport.table(group, from: board.from, until: board.until, addresses: isIP), "已复制表格")
                     } label: {
@@ -205,7 +206,10 @@ private struct ExitScoreContent: View {
                     }.disabled(busy || rows.isEmpty).help("复制当前时段的统计，可粘贴进表格")
                 }
             }
-            if tab == .switches {
+            if tab == .stability {
+                StabilityMatrixView(group: group, scope: controller.scope, manual: controller.manualRound,
+                                    focusedRoute: controller.focusedRouteID, days: controller.days)
+            } else if tab == .switches {
                 ScoreTransitions(group: group)
             } else {
                 GeometryReader { proxy in
@@ -232,7 +236,7 @@ private struct ExitScoreContent: View {
                     }.dashboardCard(0)
                 }
             }
-            footer
+            if tab != .stability { footer }
         }
         .onChange(of: tab) { _ in sort = .normal; copied = "" }
         .onChange(of: board.until) { _ in selected.formIntersection(group.memberNames); copied = "" }
@@ -427,7 +431,7 @@ private struct ExitScoreLine: View {
                 if let e = row.latest {
                     Text("CF \(e.cf ?? "—") · Google \(e.country)").flightSecondaryText()
                 }
-                if row.probeOnly == true { Text("仅探测").foregroundColor(.orange) }
+                if row.probeOnly == true { Text("配置排除 · 仅探测").foregroundColor(.orange) }
                 if !ip && group.live && !row.present { Text("历史节点").flightSecondaryText() }
             }.font(.caption)
         }.frame(maxWidth: .infinity, alignment: .leading)
@@ -481,6 +485,10 @@ private struct ScoreEvidence: View {
             if !row.related.isEmpty {
                 Text(verbatim: (ip ? "关联节点   " : "观测地址   ") + row.related.joined(separator: "  ·  "))
                     .fontWeight(.medium).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+            }
+            if let review = row.review, !ip {
+                Label("当前静默状态 · \(review.label)   连续通过 \(review.streak) 轮", systemImage: "waveform.path.ecg")
+                    .font(.callout.weight(.medium))
             }
             if let stats = row.stability { StabilityDetails(stats: stats, isIP: ip) }
             if let bins = row.bins, !bins.isEmpty {

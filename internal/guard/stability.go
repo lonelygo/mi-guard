@@ -2,8 +2,10 @@ package guard
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
+	"net"
 	"net/url"
 	"slices"
 	"sync"
@@ -39,7 +41,8 @@ func (r *Runner) StabilitySweep(ctx context.Context, name, node string, ping tim
 
 func (r *Runner) stabilitySweep(ctx context.Context, name, node string, ping time.Duration, open idleOpener) ([]history.StabilityEvent, error) {
 	settings := r.Cfg.LongConnection
-	if _, ok := r.Managed(name); !ok || name == r.Cfg.Mihomo.TestGroup {
+	group, ok := r.Managed(name)
+	if !ok || name == r.Cfg.Mihomo.TestGroup {
 		return nil, errors.New("长连接测试需要指定纳管主组")
 	}
 	if ping != 0 && (ping < time.Second || ping >= settings.Idle) {
@@ -66,6 +69,14 @@ func (r *Runner) stabilitySweep(ctx context.Context, name, node string, ping tim
 	handles := make(chan struct{}, 8)
 	var wg sync.WaitGroup
 	total := len(nodes) * len(settings.Targets)
+	start := time.Now().UTC()
+	batch := history.StabilityEvent{
+		RoundID: rand.Text(), RoundAt: &start, RoundSize: total, TargetCount: len(settings.Targets),
+		Group: name, Kind: history.StabilityIdle, RequestedMS: opts.Idle.Milliseconds(), PingMS: ping.Milliseconds(),
+	}
+	if ping > 0 {
+		batch.Kind = history.StabilityPing
+	}
 	rows := make([]history.StabilityEvent, total)
 	errs := make([]error, total)
 	sweepCtx, cancel := context.WithCancel(ctx)
@@ -85,7 +96,10 @@ outer:
 			if sweepCtx.Err() != nil {
 				return
 			}
-			e, err := r.probeStability(sweepCtx, target, inventory[n], origin, opts, open)
+			e := batch
+			e.Sequence = uint32(index + 1)
+			e.Node, e.Protocol = n, inventory[n].Type
+			err := r.probeStability(sweepCtx, target, origin, opts, open, &e)
 			rows[index] = e
 			if err != nil {
 				errs[index] = fmt.Errorf("%s: %w", model.QuoteName(n), err)
@@ -97,13 +111,18 @@ outer:
 	}
 	wg.Wait()
 	rows = slices.DeleteFunc(rows, func(e history.StabilityEvent) bool { return e.At.IsZero() })
+	if ping == 0 && len(rows) > 0 && ctx.Err() == nil && sweepCtx.Err() == nil {
+		if err := r.notifyStabilityRecovery(ctx, group, batch.RoundID, rows); err != nil {
+			r.logWarn("long connection recovery notification failed", "group", name, "error", err)
+		}
+	}
 	return rows, errors.Join(ctx.Err(), errors.Join(errs...))
 }
 
-func (r *Runner) probeStability(ctx context.Context, target ExitTarget, node model.Proxy, origin string, opts probe.IdleOptions, open idleOpener) (event history.StabilityEvent, err error) {
+func (r *Runner) probeStability(ctx context.Context, target ExitTarget, origin string, opts probe.IdleOptions, open idleOpener, event *history.StabilityEvent) (err error) {
 	res, err := r.Store.Reserve(ctx, IdleGrant, r.Cfg.Speed.ReservationLimit())
 	if err != nil {
-		return event, err
+		return err
 	}
 	defer func() {
 		closeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
@@ -111,46 +130,49 @@ func (r *Runner) probeStability(ctx context.Context, target ExitTarget, node mod
 		err = errors.Join(err, r.Store.Discard(closeCtx, res, event.Bytes))
 	}()
 	if res.Bytes < IdleGrant {
-		return event, history.ErrBudget
+		return history.ErrBudget
 	}
+	u, _ := url.Parse(origin)
+	event.Target = u.Host
+	event.At = time.Now().UTC()
 	var t idleStream
-	_, err = r.readDirectExit(ctx, target, node.Name, false, func(proxy string, hops ...string) (history.ExitObservation, error) {
+	_, err = r.readDirectExit(ctx, target, event.Node, false, func(proxy string, hops ...string) (history.ExitObservation, error) {
 		var openErr error
-		t, openErr = open(ctx, proxy, origin, opts, r.route(hops...))
+		t, openErr = open(ctx, proxy, origin, opts, func(ctx context.Context, conn net.Conn) error {
+			proof, err := r.Core.VerifiedTunnel(ctx, conn, false, hops...)
+			if err == nil {
+				event.EntryIP = proof.EntryIP
+			}
+			return err
+		})
 		return history.ExitObservation{}, openErr
 	})
 	if t != nil {
 		defer t.Close()
 	}
 	if err != nil {
-		return event, err
+		event.Outcome, event.End = "dial", time.Now().UTC()
+		return errors.Join(err, r.Store.RecordStability(ctx, *event))
 	}
 	// readDirectExit has now restored the previous bench choice and released
 	// the measurement lock. TLS, HTTP/2 and the entire idle wait stay on t.
-	u, _ := url.Parse(origin)
-	event = history.StabilityEvent{
-		At: time.Now().UTC(), Kind: history.StabilityIdle, Group: target.Group, Node: node.Name, Protocol: node.Type,
-		RequestedMS: opts.Idle.Milliseconds(), PingMS: opts.PingInterval.Milliseconds(), Target: u.Host,
-	}
-	if opts.PingInterval > 0 {
-		event.Kind = history.StabilityPing
-	}
+	event.At = time.Now().UTC()
 	result := t.Run(ctx)
 	event.End = time.Now().UTC()
 	event.IdleMS, event.Bytes, event.Outcome = result.IdleElapsed.Milliseconds(), result.Bytes, result.Outcome
 	if ctx.Err() != nil || result.Outcome == "canceled" {
-		return event, ctx.Err()
+		return ctx.Err()
 	}
 	if exits, readErr := r.Store.LatestExits(ctx); readErr == nil {
-		attachRecentIP(&event, exits)
+		attachRecentIP(event, exits)
 	}
-	return event, r.Store.RecordStability(ctx, event)
+	return r.Store.RecordStability(ctx, *event)
 }
 
 func attachRecentIP(e *history.StabilityEvent, exits []history.ExitObservation) {
 	for _, o := range exits {
 		if o.Group == e.Group && o.Node == e.Node && o.Chain == "" && o.IP != "" && !o.At.After(e.At) && e.At.Sub(o.At) <= history.StabilityIPMaxAge && (e.TraceAt == nil || o.At.After(*e.TraceAt)) {
-			e.IP, e.TraceAt = o.IP, &o.At
+			e.IP, e.TraceAt, e.TraceCountry = o.IP, &o.At, o.Country
 		}
 	}
 }

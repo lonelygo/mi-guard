@@ -124,6 +124,9 @@ func ensureScores(ctx context.Context, db *C.sqlite3, now time.Time) error {
 	if _, err := execChanged(db, "DELETE FROM stability_events WHERE at_ns < ?", cutoff); err != nil {
 		return err
 	}
+	if _, err := execChanged(db, "DELETE FROM stability_recoveries WHERE claimed_ns < ?", cutoff); err != nil {
+		return err
+	}
 	if _, err := execChanged(db, "DELETE FROM score_events WHERE at_ns < ?", cutoff); err != nil {
 		return err
 	}

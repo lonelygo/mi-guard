@@ -1,6 +1,10 @@
 import Combine
 import Foundation
 
+enum ScoreTab: String, CaseIterable {
+    case nodes = "节点", addresses = "公网 IP", switches = "换线", stability = "长连接"
+}
+
 @MainActor
 final class ExitScoreController: ObservableObject {
     @Published private(set) var board: ExitScoreBoard?
@@ -10,6 +14,12 @@ final class ExitScoreController: ObservableObject {
     @Published private(set) var days = 7
     @Published private(set) var errorText: String?
     @Published private(set) var report: String?
+    @Published private(set) var groupID = ""
+    @Published var tab = ScoreTab.nodes
+    @Published var scope = StabilityScope.latest
+    @Published private(set) var manualRound: StabilityRound?
+    @Published private(set) var focusedRouteID: String?
+    private var pendingRouteID: String?
 
     private let loader = ExitProbeSubprocessLoader()
     private var source: ExitProbeSource?
@@ -27,6 +37,12 @@ final class ExitScoreController: ObservableObject {
         testing = false
         errorText = nil
         report = nil
+        groupID = ""
+        tab = .nodes
+        scope = .latest
+        manualRound = nil
+        focusedRouteID = nil
+        pendingRouteID = nil
     }
 
     func open(_ input: ExitProbeSource) {
@@ -37,9 +53,50 @@ final class ExitScoreController: ObservableObject {
         refresh()
     }
 
+    func selectGroup(_ id: String) {
+        guard !surveying else { return }
+        groupID = id
+        report = nil
+        manualRound = nil
+        focusedRouteID = nil
+        pendingRouteID = nil
+        scope = .latest
+        if tab != .stability || board?.groups.first(where: { $0.id == id })?.path == "final" {
+            tab = .nodes
+        }
+    }
+
+    func focusRecovery(_ id: String, source input: ExitProbeSource) {
+        if source != input { reset(); source = input }
+        pendingRouteID = id
+        manualRound = nil
+        refresh()
+    }
+
+    private func display(_ value: ExitScoreBoard) {
+        board = value
+        if !value.groups.contains(where: { $0.id == groupID }) {
+            groupID = value.groups.first?.id ?? ""
+            manualRound = nil
+            focusedRouteID = nil
+            if value.groups.first?.path == "final" { tab = .nodes }
+        }
+        if let id = pendingRouteID {
+            pendingRouteID = nil
+            guard let group = value.groups.first(where: { $0.nodes.contains { $0.review?.routeID == id } }) else {
+                report = "未找到通知对应的节点或静默记录，请核对配置和历史保留时间。"
+                return
+            }
+            selectGroup(group.id)
+            tab = .stability
+            focusedRouteID = id
+        }
+    }
+
     func changeWindow(_ value: Int) {
         guard days != value, !surveying else { return }
         days = value
+        if tab == .stability { scope = .period }
         operation?.cancel()
         loading = false
         board = nil
@@ -56,7 +113,7 @@ final class ExitScoreController: ObservableObject {
         generation = id
         loading = true
         errorText = nil
-        if !preservingReport { report = nil }
+        if !preservingReport { report = nil; manualRound = nil }
         do {
             operation = try loader.launch(executable: input.readerURL, arguments: arguments(input),
                                           decode: ExitScoreBoard.self) { [weak self] result in
@@ -65,7 +122,7 @@ final class ExitScoreController: ObservableObject {
                     self.operation = nil
                     self.loading = false
                     switch result {
-                    case .success(let board): self.board = board
+                    case .success(let board): self.display(board)
                     case .failure(let error): self.errorText = error.localizedDescription
                     }
                 }
@@ -79,6 +136,7 @@ final class ExitScoreController: ObservableObject {
         generation = id
         loading = true
         surveying = true
+        manualRound = nil
         report = nil
         errorText = nil
         do {
@@ -106,14 +164,16 @@ final class ExitScoreController: ObservableObject {
         generation = id
         loading = true
         testing = true
+        manualRound = nil
+        focusedRouteID = nil
         surveying = true
         report = ping == 0 ? "正在测试静默连接，生产选线保持不变。" : "正在测试周期 PING 保活，生产选线保持不变。"
         errorText = nil
-        var args = ["stability", "--probe", "-g", group.name, "--ping-interval", "\(ping)s"]
+        var args = ["stability", "--probe", "--report", "-g", group.name, "--ping-interval", "\(ping)s"]
         if let config = input.configURL { args += ["-c", config.path] }
         do {
             operation = try loader.launch(executable: input.readerURL, arguments: args,
-                                          decode: [StabilityReading].self) { [weak self] result in
+                                          decode: StabilityReport.self) { [weak self] result in
                 Task { @MainActor in
                     guard let self, self.generation == id else { return }
                     self.operation = nil
@@ -121,10 +181,20 @@ final class ExitScoreController: ObservableObject {
                     self.testing = false
                     self.surveying = false
                     switch result {
-                    case .success(let rows):
-                        let count = rows.filter { $0.outcome == "ok" }.count
-                        self.report = "\(group.name) · \(rows.count) 次长连接探测，\(count) 次通过。展开节点查看详情。"
-                    case .failure(let error): self.report = error.localizedDescription
+                    case .success(let report):
+                        if let batch = StabilityRound(manual: report.readings, group: group.name, ping: ping) {
+                            self.groupID = group.id
+                            self.manualRound = batch
+                            self.scope = .latest
+                            self.tab = .stability
+                            self.report = report.warning
+                        } else {
+                            self.report = "未收到同组同轮的完整测试结果，请核对历史记录。"
+                        }
+                    case .failure(let error):
+                        self.report = error.localizedDescription
+                        self.scope = .period
+                        self.tab = .stability
                     }
                     self.refresh(preservingReport: true)
                 }
@@ -145,6 +215,7 @@ final class ExitScoreController: ObservableObject {
         operation = nil
         loading = false
         surveying = false
+        if testing { scope = .period; tab = .stability }
         testing = false
         report = "已停止探测，保留已完成的记录。"
         refresh(preservingReport: true)

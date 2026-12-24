@@ -405,14 +405,14 @@ func TestExitNotificationUpgradeDefaults(t *testing.T) {
 		enabled bool
 	}{
 		{"notifications: {enabled: true, summary: false, region: false}", true},
-		{"notifications: {enabled: true, exit_change: false}", false},
+		{"notifications: {enabled: true, exit_change: false, stability_recovery: false}", false},
 	} {
 		if err := os.WriteFile(filename, []byte(test.yaml), 0600); err != nil {
 			t.Fatal(err)
 		}
 		cfg, err := LoadGuard(filename)
-		if err != nil || cfg.Notifications.ExitChange != test.enabled {
-			t.Fatal(cfg.Notifications.ExitChange, err)
+		if err != nil || cfg.Notifications.ExitChange != test.enabled || cfg.Notifications.StabilityRecovery != test.enabled {
+			t.Fatal(cfg.Notifications, err)
 		}
 	}
 }

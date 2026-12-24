@@ -273,7 +273,12 @@ mihomo-guard control -g '主组全名' --mode resume
 
 ### 长连接和应用异常
 
-普通心跳和下载完成得很快，无法说明同一条连接能否熬过长时间没有应用数据的阶段。在「出口记分板」选择主组，点「长连接」可以对比静默与定期 PING。展开节点查看目标、协议、存活时间及近期应用异常。两个观测功能默认均关闭定时采集，通过 YAML 按需启用。
+普通心跳和下载完成得很快，无法说明同一条连接能否熬过长时间没有应用数据的阶段。在「出口记分板」选择要测的主组，点右上角「长连接测试」。手测完成后会打开「长连接」页并显示这次的结果。查看已保存的结果直接选「长连接」页，不会发起新的测试。长连接和应用异常默认均关闭定时采集。
+
+1. 先跑「静默 75 秒」，再按需跑「保活对照」。前者用于复查长时间等待时的断开，后者用周期 PING 检查有控制帧往来时能否存活。两列独立显示测试时间。若静默约 50 秒断开而保活通过，只能说明这次两种条件的结果不同，不能据此认定某个应用有保活机制或某台服务器的超时配置。
+2. 「本轮」「上一轮」分别取两种模式最近两次有轮次编号的测试。摘要只统计标明的那一轮，次数以单个节点和目标的组合为单位。点开节点可对比目标、实际等待时长、协议及接入 IP。接入地址来自测试连接本身，地区由本机离线数据查询。出口地址只引用事前 30 分钟内同组同节点的 Trace，附独立时间。缺少观测时不推断出口。IPv4 和 IPv6 分开统计。
+3. 「时段汇总」按顶部的 24 小时、7 天、30 天或 90 天统计，并保留各目标最近的结果。v1.3 及以前的记录没有轮次编号，仍可查阅，不能拼成完整的通过轮次。「当前静默状态」独立使用最多 93 天记录，不随统计周期改变。
+4. 「配置排除 · 仅探测」来自该组的 `exclude_regex`，和实测状态分开显示。若要复核 Stable 的排除项，请在对应 Stable 主组中测试。同名节点在普通直出和 Stable 中独立计算。点恢复通知或通知记录里的「在长连接中复核节点」，可打开相应组的当前节点详情。
 
 ```yaml
 long_connection:
@@ -282,7 +287,10 @@ long_connection:
   idle: 75s
   timeout: 8s
   ping_interval: 0s       # 设为 20s 可作保活对照
-  targets: [https://cloudflare-dns.com]
+  targets: [https://cloudflare-dns.com, https://chatgpt.com]  # 双目标示例，沿用你自己的配置
+notifications:
+  enabled: true
+  stability_recovery: true # 默认打开此类提醒，受通知总开关控制
 app_watch:
   enabled: false
   log_path: ~/Library/Logs/Antigravity/language_server.log
@@ -295,6 +303,10 @@ mihomo-guard stability --probe -g '主组全名' --node '节点全名' --ping-in
 ```
 
 每次测试通过专用测速组建立连接并核实路径，随后恢复测速组，释放互斥锁。同一连接完成 TLS 1.3、HTTP/2 协商和起止 PING 确认，期间按选项静默或周期发送 PING。不会提交账号、应用请求或对话内容。每条连接预留 128 KiB，按隧道内实际双向字节结算，包含 TLS 数据。最多 8 条连接同时等待。目标须为不含认证、路径和参数的 HTTPS 源站。协议不支持、超时和探测额度耗尽等情况单列为未判定。
+
+**恢复复核**只适用于配置为仅探测、曾在静默阶段实测断开的节点。静默时长至少 75 秒，至少两个不同目标，每轮同一节点的全部配置目标均通过，连续三轮才提示。两个目标即 6/6。手测和定时任务均可计入，保活及应用错误单独记录。缺目标、超时、测试参数不一致、轮次重叠或已知出口 IP 变化均会中断连续计数。缺少 Trace 时只作节点级判断。没有断开记录的节点可以显示连续通过，不发送恢复提醒。
+
+同一节点同一次断开恢复后只提醒一次，重启保留去重记录。再次实测断开后重新计算。提醒不会修改 YAML、解除排除或触发换线。保留原有目标和定时间隔即可继续观察。单目标或不足 75 秒的测试仍可查看，不触发恢复提醒。升级 CLI 后请重启守护进程，App 也需同步升级。`stability --probe` 默认仍返回事件数组，`--report` 供 App 读取本轮明细和未完成提示。
 
 启用 `app_watch` 后，守护进程只读本机启动后新增的 Antigravity 生成日志，每 5 秒观察一次内核活跃连接。相同重试组聚合为一次事件，并单列失败尝试数。只有在时间窗口内能持续确认同一路径时才归属主组和节点。跨节点、并发歧义和缺少采样记为全局未归属。不保存日志正文、请求标识或原始连接表。缺少成功请求总数，无法由这些事件推导请求失败率。
 
@@ -469,7 +481,7 @@ brew services start lonelygo/mi-guard/mi-guard
 brew services info lonelygo/mi-guard/mi-guard
 ```
 
-`brew services start` 启动守护进程并注册当前用户的登录项。日志写入 `~/Library/Logs/mihomo-guard.log`。全组扫描结束后发送一条摘要，切换通知会报告主组和随动组的最终结果。可分别关闭 `notifications.summary`、`notifications.switch`、`notifications.region` 和 `notifications.exit_change`。横幅显示遵循 macOS 的通知设置与专注模式。
+`brew services start` 启动守护进程并注册当前用户的登录项。日志写入 `~/Library/Logs/mihomo-guard.log`。全组扫描结束后发送一条摘要，切换通知会报告主组和随动组的最终结果。可分别关闭 `notifications.summary`、`notifications.switch`、`notifications.region`、`notifications.exit_change` 和 `notifications.stability_recovery`。横幅显示遵循 macOS 的通知设置与专注模式。
 
 ```sh
 brew update

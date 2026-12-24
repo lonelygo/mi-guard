@@ -173,7 +173,7 @@ final class DashboardController: ObservableObject {
         refreshNotifications()
         let record = notificationRecords.first { $0.id == id }
         selectedNotificationID = record?.id
-        if let record, record.kind == "exit", record.decisionID != nil {
+        if let record, ["exit", "stability"].contains(record.kind), record.decisionID != nil {
             openNotificationDestination(record)
             return
         }
@@ -182,7 +182,7 @@ final class DashboardController: ObservableObject {
 
     func focusNotification(_ record: NotificationRecord) {
         observeNotification(record, select: true)
-        if record.kind == "exit", record.decisionID != nil { openNotificationDestination(record) }
+        if ["exit", "stability"].contains(record.kind), record.decisionID != nil { openNotificationDestination(record) }
     }
 
     func toggleNotification(_ id: String) {
@@ -198,6 +198,10 @@ final class DashboardController: ObservableObject {
             requestedExitID = id
             showExitMap = true
             section = .flights
+        } else if record.kind == "stability", let id = record.decisionID {
+            clearDecisionFocus()
+            section = .scores
+            scores.focusRecovery(id, source: ExitProbeSource(readerURL: readerURL, configURL: configURL))
         } else if let decisionID = record.decisionID {
             focusDecision(decisionID)
         } else {

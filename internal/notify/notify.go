@@ -163,6 +163,8 @@ func (s *Sender) allowed(kind string) bool {
 		return s.config.Region
 	case "exit":
 		return s.config.ExitChange
+	case "stability":
+		return s.config.StabilityRecovery
 	default:
 		return true
 	}

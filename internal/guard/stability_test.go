@@ -5,7 +5,9 @@ package guard
 import (
 	"context"
 	"errors"
+	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -74,8 +76,79 @@ func TestIdleRestoresBeforeWaitingAndAccountsExcluded(t *testing.T) {
 		t.Fatal(snap, stream.closed, err)
 	}
 	rows, err = r.Store.Stability(ctx, o.At, time.Now())
-	if err != nil || len(rows) != 1 || rows[0].Kind != "idle" {
+	if err != nil || len(rows) != 1 || rows[0].Kind != "idle" || rows[0].RoundID == "" ||
+		rows[0].RoundAt == nil || rows[0].RoundSize != 1 || rows[0].TargetCount != 1 || rows[0].TraceCountry != "US" {
 		t.Fatal(rows, err)
+	}
+}
+
+func TestRecoveryRequiresMeasuredLossAndThreeSilentRounds(t *testing.T) {
+	f, srv := newControllerFixture(t)
+	r := exitTestRunner(t, f, srv, true)
+	path := filepath.Join(t.TempDir(), "history.json")
+	r.Store = history.New(path, 10, 1)
+	g := config.Group{Name: "direct", Mode: config.GroupModeSelector, Exclude: "^b$"}
+	r.Cfg.Groups = []config.Group{g}
+	r.Cfg.Notifications = config.Notifications{Enabled: true, StabilityRecovery: true}
+	r.Cfg.Speed.MonthlyBytes = 128 * IdleGrant
+	r.Cfg.LongConnection = config.LongConnection{Idle: 75 * time.Second, Timeout: time.Second, Targets: []string{"https://a.test", "https://b.test"}}
+	var sends int
+	reject := true
+	var retry func() error
+	r.TryNotifyEvent = func(kind, title, body, link string, onFailure func() error) bool {
+		if kind != "stability" || !strings.Contains(title, "b") || !strings.Contains(body, "6/6") ||
+			!strings.Contains(body, "仅探测") || !strings.Contains(body, "50.0") || !strings.HasPrefix(link, "idle-") {
+			t.Fatal(kind, title, body, link)
+		}
+		sends++
+		retry = onFailure
+		return !reject
+	}
+	run := func(node string, loss bool, ping time.Duration, want int) {
+		t.Helper()
+		open := func(_ context.Context, _, target string, _ probe.IdleOptions, _ probe.RouteCheck) (idleStream, error) {
+			return &idleStub{run: func(context.Context) probe.IdleResult {
+				if loss && target == "https://b.test" {
+					return probe.IdleResult{Outcome: "closed", IdleElapsed: 50 * time.Second}
+				}
+				return probe.IdleResult{Outcome: "ok", IdleElapsed: 76 * time.Second}
+			}}, nil
+		}
+		rows, err := r.stabilitySweep(context.Background(), "direct", node, ping, open)
+		if err != nil || len(rows) != 2 || rows[0].RoundID != rows[1].RoundID || sends != want {
+			t.Fatalf("rows=%+v err=%v sends=%d, want %d", rows, err, sends, want)
+		}
+	}
+	run("a", true, 0, 0)
+	for range 3 {
+		run("a", false, 0, 0)
+	} // not excluded
+	for range 3 {
+		run("b", false, 0, 0)
+	} // never disconnected
+	run("b", true, 0, 0)
+	run("b", false, 20*time.Second, 0)
+	for range 2 {
+		run("b", false, 0, 0)
+	}
+	run("b", false, 0, 1) // queue rejected
+	reject = false
+	run("b", false, 0, 2)
+	if err := retry(); err != nil {
+		t.Fatal(err)
+	} // asynchronous delivery failed
+	run("b", false, 0, 3)
+	r.Store = history.New(path, 10, 1)
+	run("b", false, 0, 3)
+	run("b", true, 0, 3)
+	for range 2 {
+		run("b", false, 0, 3)
+	}
+	run("b", false, 0, 4)
+	for _, w := range f.writes {
+		if !strings.HasPrefix(w, "bench=") {
+			t.Fatal("production write", w)
+		}
 	}
 }
 func TestApplicationTrafficRequiresDirectManagedPath(t *testing.T) {

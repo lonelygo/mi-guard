@@ -334,6 +334,22 @@ func shellQuote(value string) string {
 	return "'" + strings.ReplaceAll(value, "'", "'\\''") + "'"
 }
 
+func TestRecoveryAdmissionAndLink(t *testing.T) {
+	app, output := fakeApp(t)
+	for _, enabled := range []bool{false, true} {
+		sender := New(config.Notifications{Enabled: true, StabilityRecovery: enabled, Helper: app}, "", nil)
+		ok := sender.TrySendEvent("stability", "review", "probe only", "idle-test", nil)
+		sender.Close()
+		if ok != enabled {
+			t.Fatal("wrong admission")
+		}
+	}
+	body, err := os.ReadFile(output)
+	if err != nil || !strings.Contains(string(body), "idle-test") || !strings.Contains(string(body), "stability") {
+		t.Fatal(string(body), err)
+	}
+}
+
 func TestExitEventAdmissionAndLink(t *testing.T) {
 	app, output := fakeApp(t)
 	for _, enabled := range []bool{false, true} {

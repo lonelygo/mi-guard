@@ -86,21 +86,18 @@ final class ExitProbeSubprocessLoader: ExitProbeLoading {
                                           completion: @escaping (Result<Value, Error>) -> Void) throws
         -> ExitProbeCancellable {
         let process = Process()
-        let outputPipe = Pipe()
+        let outputPipe = Pipe(), errorPipe = Pipe()
         process.executableURL = executable
         process.arguments = arguments
-        // The helper emits one JSON document on success or one safe diagnostic
-        // on failure, so one pipe avoids duplicate stream-draining machinery.
         process.standardOutput = outputPipe
-        process.standardError = outputPipe
+        process.standardError = errorPipe
         let token = ExitProbeProcess(process: process)
         try process.run()
         DispatchQueue.global(qos: .userInitiated).async {
-            let output = outputPipe.fileHandleForReading.readDataToEndOfFile()
-            process.waitUntilExit()
+            let (output, diagnostics) = readHelperOutput(process, stdout: outputPipe, stderr: errorPipe)
             guard !token.isCancelled else { return }
             if process.terminationStatus != 0 {
-                let detail = String(decoding: output.prefix(1024), as: UTF8.self)
+                let detail = String(decoding: (diagnostics.isEmpty ? output : diagnostics).prefix(1024), as: UTF8.self)
                     .trimmingCharacters(in: .whitespacesAndNewlines)
                 completion(.failure(ExitProbeError.failed(process.terminationStatus, detail)))
             } else if output.isEmpty {

@@ -12,6 +12,7 @@ import (
 	"github.com/lonelygo/mi-guard/internal/config"
 	"github.com/lonelygo/mi-guard/internal/history"
 	"github.com/lonelygo/mi-guard/internal/model"
+	"github.com/lonelygo/mi-guard/internal/stability"
 )
 
 type Input struct {
@@ -37,23 +38,25 @@ type Board struct {
 }
 
 type Group struct {
-	Name        string       `json:"name"`
-	Path        string       `json:"path"` // direct, front, final
-	Chain       string       `json:"chain"`
-	Target      string       `json:"target"`
-	Current     string       `json:"current"`
-	Live        bool         `json:"live"`
-	CanSurvey   bool         `json:"canSurvey"`
-	RecentIPs   int          `json:"recentIPs"`
-	MatchingIPs int          `json:"matchingIPs"`
-	Switches    int          `json:"switches"`
-	Same        int          `json:"same"`
-	Changed     int          `json:"changed"`
-	Unverified  int          `json:"unverified"`
-	Drifts      int          `json:"drifts"`
-	Transitions []Transition `json:"transitions,omitempty"`
-	Nodes       []Row        `json:"nodes"`
-	Addresses   []Row        `json:"addresses"`
+	Scheduled   bool              `json:"scheduled"`
+	Rounds      []stability.Round `json:"rounds,omitempty"`
+	Name        string            `json:"name"`
+	Path        string            `json:"path"` // direct, front, final
+	Chain       string            `json:"chain"`
+	Target      string            `json:"target"`
+	Current     string            `json:"current"`
+	Live        bool              `json:"live"`
+	CanSurvey   bool              `json:"canSurvey"`
+	RecentIPs   int               `json:"recentIPs"`
+	MatchingIPs int               `json:"matchingIPs"`
+	Switches    int               `json:"switches"`
+	Same        int               `json:"same"`
+	Changed     int               `json:"changed"`
+	Unverified  int               `json:"unverified"`
+	Drifts      int               `json:"drifts"`
+	Transitions []Transition      `json:"transitions,omitempty"`
+	Nodes       []Row             `json:"nodes"`
+	Addresses   []Row             `json:"addresses"`
 }
 
 // Bin keeps unknown checks separate from actual disagreement. Windows roll
@@ -65,6 +68,7 @@ type Bin struct {
 }
 
 type Row struct {
+	Review        *stability.Review    `json:"review,omitempty"`
 	Stability     *Stability           `json:"stability,omitempty"`
 	ProbeOnly     bool                 `json:"probeOnly,omitempty"`
 	LastTrace     *history.ScoreEvent  `json:"lastTrace,omitempty"`
@@ -280,16 +284,38 @@ func buildGroup(in Input, c config.Group, path string) Group {
 	}
 
 	if path != "final" {
+		g.Scheduled = in.Config.LongConnection.Scheduled(c.Name)
+		var probes []history.StabilityEvent
 		for _, e := range in.Stability {
-			if e.Group != c.Name || !within(e.At) || !validName(e.Node) {
+			if e.Group != c.Name || !e.At.Before(in.Until) || !validName(e.Node) {
 				continue
 			}
-			observeStability(&get(e.Node).Stability, e)
+			if e.Kind != history.StabilityApp {
+				probes = append(probes, e)
+			}
+			if !within(e.At) {
+				continue
+			}
+			row := get(e.Node)
+			observeStability(&row.Stability, e)
+			row.Stability.observeTarget(e)
 			// Never assign a standalone application event to a country or an
 			// unobserved IP by using the selector's current choice.
 			if ip := ips[e.IP]; ip != nil && e.TraceAt != nil {
 				observeStability(&ip.Stability, e)
 			}
+		}
+		// Raw counts respect the selected window. Recovery and the two most
+		// recent rounds must not change when the user changes that window.
+		analysis := stability.Analyze(c.Name, in.Config.LongConnection, probes)
+		g.Rounds = analysis.Recent
+		for _, round := range g.Rounds {
+			for _, e := range round.Readings {
+				get(e.Node)
+			}
+		}
+		for name, row := range nodes {
+			row.Review = analysis.Nodes[name]
 		}
 	}
 	for _, n := range nodes {

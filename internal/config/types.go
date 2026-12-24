@@ -147,12 +147,13 @@ type FlightMap struct {
 	RouteRegions          map[string]string `yaml:"route_regions"`
 }
 type Notifications struct {
-	Enabled    bool   `yaml:"enabled"`
-	Summary    bool   `yaml:"summary"`
-	Switch     bool   `yaml:"switch"`
-	Region     bool   `yaml:"region"`
-	ExitChange bool   `yaml:"exit_change"`
-	Helper     string `yaml:"helper"`
+	Enabled           bool   `yaml:"enabled"`
+	Summary           bool   `yaml:"summary"`
+	Switch            bool   `yaml:"switch"`
+	Region            bool   `yaml:"region"`
+	ExitChange        bool   `yaml:"exit_change"`
+	StabilityRecovery bool   `yaml:"stability_recovery"`
+	Helper            string `yaml:"helper"`
 }
 type Group struct {
 	IPAffinity    string  `yaml:"ip_affinity"`

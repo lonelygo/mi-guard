@@ -16,6 +16,7 @@ private struct DashboardWindowTests {
         defer { preferences.removePersistentDomain(forName: suite) }
         try testExitMap(in: temp, preferences: preferences)
         try await testExitInspectorController()
+        try await testStabilityNavigation(in: temp, preferences: preferences)
         precondition(FlightAppearanceChoice.stored(in: preferences) == .automatic)
         precondition(FlightAppearanceChoice.automatic.usesDracula(colorScheme: .dark))
         precondition(!FlightAppearanceChoice.automatic.usesDracula(colorScheme: .light))
@@ -106,6 +107,66 @@ private struct DashboardWindowTests {
             try await render(controller, config: config, inbox: inbox, egressLoader: egressLoader, into: directory)
         }
         print("Dashboard source, refresh and offline history tests passed")
+    }
+
+    private static func testStabilityNavigation(in directory: URL, preferences: UserDefaults) async throws {
+        let reader = directory.appendingPathComponent("round-reader")
+        let fixture = """
+        #!/bin/sh
+        case "$1" in
+        scoreboard)
+          cat <<'BOARD'
+        {"from":"2026-12-23T00:00:00Z","until":"2026-12-24T00:00:00Z","groups":[
+          {"name":"General","path":"direct","current":"","chain":"","target":"","live":true,"canSurvey":false,
+           "recentIPs":0,"matchingIPs":0,"switches":0,"same":0,"changed":0,"unverified":0,"drifts":0,"nodes":[],"addresses":[]},
+          {"name":"Stable","path":"direct","current":"n","chain":"","target":"","live":true,"canSurvey":false,
+           "recentIPs":0,"matchingIPs":0,"switches":0,"same":0,"changed":0,"unverified":0,"drifts":0,"addresses":[],
+           "nodes":[{"name":"n","status":"unknown","present":true,"probeOnly":true,"matched":0,"mismatched":0,
+             "unknown":0,"unpaired":0,"compared":0,"different":0,"changes":0,"cfChanges":0,"streak":0,"days":0,
+             "related":[],"pulses":0,"pulseFailures":0,"pulseMs":0,"sweeps":0,"sweepFailures":0,"mbps":0,"delayMs":0,
+             "review":{"routeID":"idle-verify","state":"recovered","lastAt":"2026-12-23T10:03:00Z","streak":3}}]}
+        ]}
+        BOARD
+          ;;
+        stability)
+          [ "$2 $3 $4 $5 $6 $7" = "--probe --report -g Stable --ping-interval 0s" ] || exit 8
+          echo "notification delivered" >&2
+          echo '{"readings":[{"at":"2026-12-23T10:01:00Z","kind":"idle","group":"Stable","node":"n","roundID":"manual","target":"example.test","outcome":"ok","idleMs":75550,"requestedMs":75000}]}'
+          ;;
+        *) exit 9;;
+        esac
+        """
+        try fixture.write(to: reader, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: reader.path)
+        let inbox = NotificationInboxStore(fileURL: directory.appendingPathComponent("idle-inbox.json"))
+        let controller = DashboardController(reader: reader, preferences: preferences, notificationInbox: inbox)
+        let scores = controller.scores
+        func waitForScores() async throws {
+            for _ in 0..<250 {
+                if !scores.loading, scores.board != nil, scores.errorText == nil { return }
+                try await Task.sleep(nanoseconds: 20_000_000)
+            }
+            throw HelperError(scores.errorText ?? "missing scoreboard")
+        }
+        scores.open(ExitProbeSource(readerURL: reader, configURL: nil))
+        try await waitForScores()
+        let general = scores.board!.groups[0]
+        let stable = scores.board!.groups[1]
+        scores.selectGroup(stable.id)
+        scores.testStability(stable, ping: 0)
+        try await waitForScores()
+        precondition(scores.tab == .stability && scores.manualRound?.id == "manual" && scores.scope == .latest)
+        precondition(!scores.testing && !scores.surveying && scores.report == nil)
+        scores.selectGroup(general.id)
+        precondition(scores.manualRound == nil && scores.groupID == general.id)
+        controller.focusNotification(NotificationRecord(kind: "stability", title: "ready", body: "review", decisionID: "idle-verify"))
+        try await waitForScores()
+        precondition(controller.section == .scores && scores.groupID == stable.id && scores.focusedRouteID == "idle-verify")
+        scores.changeWindow(1)
+        try await waitForScores()
+        precondition(scores.tab == .stability && scores.scope == .period && scores.groupID == stable.id)
+        scores.reset()
+        precondition(scores.tab == .nodes && scores.focusedRouteID == nil && scores.manualRound == nil)
     }
 
     private static func testDecisionEvidencePresentation() throws {

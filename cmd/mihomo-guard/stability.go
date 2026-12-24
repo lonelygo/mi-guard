@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
+	"os"
 	"slices"
 	"time"
 
@@ -13,6 +15,7 @@ import (
 	"github.com/lonelygo/mi-guard/internal/guard"
 	"github.com/lonelygo/mi-guard/internal/history"
 	"github.com/lonelygo/mi-guard/internal/mihomo"
+	"github.com/lonelygo/mi-guard/internal/notify"
 )
 
 type controlOptions struct {
@@ -25,6 +28,7 @@ type stabilityOptions struct {
 	group, node string
 	days        int
 	probe       bool
+	report      bool
 	ping        time.Duration
 	pingSet     bool
 }
@@ -46,6 +50,9 @@ func writeControl(ctx context.Context, w io.Writer, path string, o controlOption
 }
 
 func writeStability(ctx context.Context, w io.Writer, path string, o stabilityOptions) error {
+	if o.report && !o.probe {
+		return errors.New("--report 需要 --probe")
+	}
 	if o.days < 1 || o.days > 93 {
 		return errors.New("--days 取值为 1 至 93")
 	}
@@ -70,22 +77,13 @@ func writeStability(ctx context.Context, w io.Writer, path string, o stabilityOp
 			ping = o.ping
 		}
 		r := guard.Runner{Cfg: cfg, Store: store, Core: mihomo.New(cfg.Mihomo.Controller, cfg.Mihomo.Secret)}
+		r.Log = slog.New(slog.NewTextHandler(os.Stderr, nil))
+		sender := notify.New(cfg.Notifications, path, r.Log)
+		defer sender.Close()
+		r.TryNotifyEvent = sender.TrySendEvent
 		rows, probeErr := r.StabilitySweep(ctx, o.group, o.node, ping)
-		if probeErr == nil && len(rows) > 0 {
-			if err := json.NewEncoder(w).Encode(rows); err != nil {
-				return errors.Join(err, probeErr)
-			}
-		}
-		if errors.Is(probeErr, guard.ErrExitRestore) {
-			return errors.New("未能确认隔离测速组已还原，请检查其当前选择")
-		}
-		if errors.Is(probeErr, history.ErrBudget) {
-			return errors.New("长连接测试剩余额度不足，已停止新探测")
-		}
-		if probeErr != nil {
-			return fmt.Errorf("长连接测试未完成: %w", probeErr)
-		}
-		return nil
+		locateStabilityEntries(cfg, rows)
+		return writeStabilityResult(w, rows, probeErr, o.report)
 	}
 	now := time.Now()
 	rows, err := store.Stability(ctx, now.Add(-time.Duration(o.days)*24*time.Hour), now)
@@ -97,6 +95,34 @@ func writeStability(ctx context.Context, w io.Writer, path string, o stabilityOp
 	})
 	if rows == nil {
 		rows = []history.StabilityEvent{}
+	}
+	locateStabilityEntries(cfg, rows)
+	return json.NewEncoder(w).Encode(rows)
+}
+
+func writeStabilityResult(w io.Writer, rows []history.StabilityEvent, probeErr error, report bool) error {
+	if errors.Is(probeErr, guard.ErrExitRestore) {
+		return errors.New("未能确认隔离测速组已还原，请检查其当前选择")
+	}
+	var warning string
+	switch {
+	case errors.Is(probeErr, history.ErrBudget):
+		warning = "长连接测试剩余额度不足，已停止新探测"
+		probeErr = errors.New(warning)
+	case probeErr != nil:
+		warning = "本轮部分探测未完成或未能保存，请核对探测记录。"
+	}
+	if report && len(rows) > 0 {
+		return json.NewEncoder(w).Encode(struct {
+			Readings []history.StabilityEvent `json:"readings"`
+			Warning  string                   `json:"warning,omitempty"`
+		}{rows, warning})
+	}
+	if probeErr != nil {
+		return fmt.Errorf("长连接测试未完成: %w", probeErr)
+	}
+	if len(rows) == 0 {
+		return errors.New("该组没有完成长连接测试的节点")
 	}
 	return json.NewEncoder(w).Encode(rows)
 }
